@@ -1,10 +1,11 @@
-import {randomInt} from 'node:crypto';
+import {randomBytes,randomInt} from 'node:crypto';
 import {createSocket} from 'node:dgram';
 import {isIP, SocketAddress} from 'node:net';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import type {CameraStreamingDelegate, PrepareStreamRequest, PrepareStreamCallback, StreamingRequest,
   StreamRequestCallback, SnapshotRequest, SnapshotRequestCallback, VideoInfo, Resolution} from '@homebridge/hap-nodejs';
 import {SrtpSession, SrtcpSession, RtpHeader, RtcpSrPacket, RtcpSenderInfo,
+  RtcpSourceDescriptionPacket, SourceDescriptionChunk, SourceDescriptionItem,
   ProtectionProfileAes128CmHmacSha1_80} from 'werift-rtp';
 import type {Worker} from './worker.js';
 
@@ -17,6 +18,13 @@ export const resolutions:Resolution[] = [
 ];
 // Accept cached formats from 1.0.0 and 1.0.1 as well.
 const accepted:Resolution[]=[...resolutions,[1088,1088,30],[544,544,30]];
+// HomeView can alternate between the two 16:9 requests every few seconds,
+// even when no packets are lost. Treat both as the same copy stream, including
+// a fresh start at 640x360. Retain conversion for small and low-fps clients.
+function nativeVideo({width,height,fps}:VideoInfo){
+  return fps===30 && (width>=1024 || (width===640 && height===360));
+}
+
 const delimiter = Buffer.from([0,0,1]);
 const aud = Buffer.from([0,0,0,1,9]);
 
@@ -68,6 +76,7 @@ export class VideoClock {
   private wall=0;
   private sample=0;
   private completion=0;
+  private margin=18;
   constructor(private initial=randomInt(0x100000000)) {}
 
   frame(now:number, fps:number, transfer:number) {
@@ -76,15 +85,17 @@ export class VideoClock {
       this.origin=now;
       this.wall=Date.now();
       this.completion=now;
+      // Budget for the opening IDR once. Chasing its transmission time by
+      // running the next few seconds fast causes presentation clock drift.
+      this.margin=Math.max(this.margin,transfer);
     } else {
       // Preserve the frame grid through small fluctuations. Skip elapsed
       // ticks after a real interruption instead of replaying a stale clock.
       const elapsed=(now-this.origin-this.sample)/period;
       this.sample+=period*(elapsed>=2 ? Math.round(elapsed):1);
     }
-    // Leave a small jitter buffer. A large initial picture takes longer to
-    // transmit. Recover the excess gradually, never in a burst of P frames.
-    const target=this.origin+this.sample+18;
+    // Absorb short encoder stalls and recover gradually after an overrun.
+    const target=this.origin+this.sample+this.margin;
     const earliest=Math.max(now,this.completion)+transfer;
     const previous=this.completion;
     this.completion=Math.max(earliest,target,previous+period*0.97);
@@ -139,6 +150,10 @@ class Viewer {
   private packetCount = 0;
   private octetCount = 0;
   private reportAt = 0;
+  // RFC 3550 compound reports. No host name, address or stable identifier.
+  private description=new RtcpSourceDescriptionPacket({chunks:[new SourceDescriptionChunk({
+    source:this.ssrc,items:[new SourceDescriptionItem({type:1,text:randomBytes(12).toString('hex')})]
+  })]}).serialize();
   private timeout?:NodeJS.Timeout;
   private scaling?:ChildProcessWithoutNullStreams;
   private waiting = true;
@@ -195,16 +210,16 @@ class Viewer {
     const prior=this.video;
     this.video=video;
     this.arm();
-    // Bitrate-only reconfiguration must not interrupt the native stream.
+    // Never interrupt a copy stream to acknowledge a different size hint.
+    // Clearing the queue here also loses already numbered SRTP packets.
+    if(prior && nativeVideo(prior) && nativeVideo(video)) return false;
     if(prior && prior.width===w && prior.height===h && prior.fps===fps &&
-      (!this.scaling || prior.max_bit_rate===video.max_bit_rate)) return;
+       prior.max_bit_rate===video.max_bit_rate) return false;
     this.clearQueue();
     this.waiting=true;
     this.scaling?.kill('SIGKILL');
     this.scaling=undefined;
-    // Like the original direct-copy camera, keep the native square picture
-    // for HD sessions. Padding an HD feed would shrink it on HomeView.
-    if (w>=1024 && fps===30) return;
+    if (nativeVideo(video)) return true;
     const edge=Math.min(1088,w,h);
     const rate=Math.max(64,video.max_bit_rate||1000);
     const proc=this.scaling=spawn(ffmpeg,['-loglevel','error','-probesize','32','-analyzeduration','0',
@@ -229,6 +244,7 @@ class Viewer {
       }
       if(buf.length>4*1024*1024) failed();
     });
+    return true;
   }
 
   frame(data:Buffer,keyframe:boolean) {
@@ -239,7 +255,7 @@ class Viewer {
     else this.scaling.stdin.write(data);
   }
 
-  get needsPicture() { return this.waiting; }
+  get edge() { return this.scaling?Math.min(1088,this.video!.width,this.video!.height):1088; }
 
   get stats() {
     return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback, ${this.receiver}, `+
@@ -273,9 +289,12 @@ class Viewer {
     if(now>=this.reportAt){
       const senderInfo=new RtcpSenderInfo({...this.clock.report(now),
         packetCount:this.packetCount,octetCount:this.octetCount});
-      const packet=this.rtcp.encrypt(new RtcpSrPacket({ssrc:this.ssrc,senderInfo}).serialize());
+      const sr=new RtcpSrPacket({ssrc:this.ssrc,senderInfo}).serialize();
+      const packet=this.rtcp.encrypt(Buffer.concat([sr,this.description]));
       this.socket.send(packet,this.request.video.port,this.request.targetAddress);
-      this.reportAt=now+Math.max(500,this.video!.rtcp_interval*1000);
+      // Follow FFmpeg's five-second SR cadence. HomeKit supplies a minimum
+      // interval. Keep listening for loss and picture requests at all times.
+      this.reportAt=now+Math.max(5000,(this.video!.rtcp_interval||0)*1000);
     }
   }
 
@@ -386,7 +405,9 @@ export class Camera implements CameraStreamingDelegate {
   handleSnapshotRequest({width,height}:SnapshotRequest,cb:SnapshotRequestCallback) {
     if(!this.worker || ![width,height].every(n=>Number.isInteger(n) && n>0 && n<=4096))
       return cb(Error('Snapshot unavailable'));
-    const edge=Math.min(width,height,1088);
+    // Use the original artwork for HD tiles, avoiding a downscale just
+    // before the controller switches to the native live stream.
+    const edge=width>=1088 && height>=720 ? 1088 : Math.min(width,height,1088);
     let pending=this.snapshots.get(edge);
     if(!pending){
       const start=performance.now();
@@ -447,9 +468,9 @@ export class Camera implements CameraStreamingDelegate {
     const {width,height,fps,max_bit_rate}=req.video;
     const format=`requested ${width}x${height} at ${fps} fps, ${max_bit_rate} kbps`;
     try {
-      viewer.configure({...viewer.video!,...req.video},this.worker.ffmpeg);
-      const edge=width>=1024 && fps===30 ? 1088:Math.min(width,height,1088);
-      this.info(`Camera ${req.type} (${format}, output ${edge}x${edge}, ${this.viewers.size} sessions).`);
+      const changed=viewer.configure({...viewer.video!,...req.video},this.worker.ffmpeg);
+      const edge=viewer.edge;
+      this.info(`Camera ${req.type} (${format}, output ${edge}x${edge}${changed?'':', stream unchanged'}, ${this.viewers.size} sessions).`);
       if(!this.live){
         this.live=true;
         const worker=this.worker;
@@ -458,7 +479,7 @@ export class Camera implements CameraStreamingDelegate {
           this.log.warn('Dashboard renderer could not start video.');
           this.close();
         });
-      } else if(viewer.needsPicture) this.requestPicture(true);
+      } else if(changed) this.requestPicture(true);
     } catch {
       this.log.warn(`Camera request failed (${format}).`);
       this.stop(id);

@@ -22,7 +22,8 @@
   for(const details of document.querySelectorAll('#dv details')) details.ontoggle=()=>resize();
   const [existing]=await homebridge.getPluginConfig();
   const config={platform:'DashView',name:'DashView',theme:'auto',finish:'silver',accent:'#B42C2C',
-    location:'',homeview:'',diagnostics:false,dateName:false,secondsBar:true,swipeIndicators:true,agenda:'Agenda',groceries:'Groceries',syncPort:8789,...existing};
+    location:'',homeview:'',diagnostics:false,secondsBar:true,swipeIndicators:true,agenda:'Agenda',groceries:'Groceries',syncPort:8789,...existing};
+  delete config.dateName; // Retire the old option on the next settings save.
   const save=()=>homebridge.updatePluginConfig([config]);
   const resize=()=>homebridge.fixScrollHeight();
   let host='HOMEBRIDGE-IP', available=false, busy=false;
@@ -40,7 +41,7 @@
     resize();
     address();
   }
-  for(const field of ['theme','finish','accent','location','homeview','diagnostics','dateName','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
+  for(const field of ['theme','finish','accent','location','homeview','diagnostics','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
     const prop=el(field).type==='checkbox'?'checked':'value';
     el(field)[prop]=config[field];
     el(field).oninput=()=>{

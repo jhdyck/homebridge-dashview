@@ -86,6 +86,9 @@ class ForecastCache:
         age = now-last
         if age>21600:
             data = None
-        status = ('Delayed' if age>=900 else 'Current') if data else ('Loading' if busy else 'Unavailable')
+        # Keep the previous reading while its scheduled refresh is in flight.
+        # Flashing 'Delayed' for one poll restarts the live encoder twice.
+        delayed = age>=900 and (not busy or age>=915)
+        status = ('Delayed' if delayed else 'Current') if data else ('Loading' if busy else 'Unavailable')
         delay = 2 if busy else max(1,math.ceil(due-now))
         return data,status,delay

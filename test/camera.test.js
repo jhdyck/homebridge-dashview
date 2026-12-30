@@ -31,6 +31,7 @@ test('video clock stays aligned across report jitter, timestamp wrap and pauses'
     const next=clock.frame(500+n*1000/30+(n%3)*4,30,2);
     assert.equal((next.timestamp-previous.timestamp)>>>0,3000);
     assert(next.start+2>previous.start+(n===1?135:2)+30);
+    assert(Math.abs(next.start+2-(500+135+n*1000/30))<.01);
     previous=next;
   }
   const a=clock.report(500.25),b=clock.report(1009.75);
@@ -152,26 +153,11 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   api.emit('didFinishLaunching');
   const [[accessory]]=await published;
   assert.equal(accessory.category,api.hap.Categories.IP_CAMERA);
-  assert.match(accessory.displayName,/^\w+, \w+ \d+$/);
-  const uuid=accessory.UUID;
-  const label=accessory.getService(api.hap.Service.AccessoryInformation).getCharacteristic(api.hap.Characteristic.Name);
-  const configured=accessory.getService(api.hap.Service.AccessoryInformation)
-    .getCharacteristic(api.hap.Characteristic.ConfiguredName);
-  const today=accessory.displayName;
-  assert.equal(configured.value,today);
-  assert(configured.props.perms.includes('ev'));
-  label.updateValue(today+' 1A2B');
-  await Promise.resolve();
-  assert.equal(label.value,today);
-  const changes=[];
-  configured.on('change',v=>changes.push(v.newValue));
-  plugin.camera.worker.emit('name','Tuesday, December 29');
-  plugin.camera.worker.emit('name','Wednesday, December 30');
-  assert.equal(changes.at(-1),'Wednesday, December 30');
-  assert.equal(configured.value,'Wednesday, December 30');
-  assert.equal(accessory.getService(api.hap.Service.AccessoryInformation)
-    .getCharacteristic(api.hap.Characteristic.Name).value,'Wednesday, December 30');
-  assert.equal(accessory.UUID,uuid);
+  // A saved dateName flag from 1.1.2 must have no effect on a new launch.
+  assert.equal(accessory.displayName,'DashView');
+  const info=accessory.getService(api.hap.Service.AccessoryInformation);
+  assert.equal(info.getCharacteristic(api.hap.Characteristic.Name).value,'DashView');
+  assert(!info.testCharacteristic(api.hap.Characteristic.ConfiguredName));
   const ui=fork(join('homebridge-ui','server.js'),[],{env:{...process.env,HOMEBRIDGE_STORAGE_PATH:root}});
   t.after(()=>ui.kill());
   await once(ui,'message');
@@ -196,6 +182,10 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const sof=snapshot.indexOf(Buffer.from([255,192]));
   assert.equal(snapshot.readUInt16BE(sof+5),270);
   assert.equal(snapshot.readUInt16BE(sof+7),270);
+  const tile=await promisify(cam.handleSnapshotRequest.bind(cam))({width:1280,height:720});
+  const header=tile.indexOf(Buffer.from([255,192]));
+  assert.equal(tile.readUInt16BE(header+5),1088);
+  assert.equal(tile.readUInt16BE(header+7),1088);
   const sock=createSocket('udp4');
   sock.bind(0,'127.0.0.1');
   await once(sock,'listening');
@@ -217,6 +207,7 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   feedback.send(report,response.video.port,'127.0.0.1');
   await received;
   assert.equal(viewer.feedback,true);
+  let lastSeq;
   const stamps=[];
   const reportsSeen=[];
   const converted=[];
@@ -230,20 +221,40 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
     if(data[1]===200){
       const sr=rtcp.decrypt(data);
       assert.equal(sr[1],200);
+      assert.equal(sr[29],202);
+      assert.equal(sr.readUInt32BE(32),response.video.ssrc);
+      assert.equal(sr[36],1); // CNAME
+      assert.equal(sr[38+sr[37]],0);
       reportsSeen.push({wall:sr.readBigUInt64BE(8),rtp:sr.readUInt32BE(16)});
       reports++;
       return;
     }
     const pkt=RtpPacket.deSerialize(rtp.decrypt(data));
     assert.equal(pkt.header.ssrc,response.video.ssrc);
+    if(lastSeq!==undefined && viewer.edge===1088)
+      assert.equal(pkt.header.sequenceNumber,(lastSeq+1)&65535);
+    lastSeq=pkt.header.sequenceNumber;
     if(pkt.header.marker) stamps.push(pkt.header.timestamp);
     if(stamps.length===32) sock.emit('enough');
   });
   const stream=promisify(cam.handleStreamRequest.bind(cam));
   const enough=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
-  await stream({sessionID,type:'start',video:{width:1088,height:1088,fps:30,profile:2,max_bit_rate:2000,pt:99,mtu:1200,rtcp_interval:.5}});
+  await stream({sessionID,type:'start',video:{width:640,height:360,fps:30,profile:2,max_bit_rate:132,pt:99,mtu:1200,rtcp_interval:.5}});
+  assert.equal(viewer.edge,1088);
   await enough;
-  assert(reports>0);
+  // Replay HomeView requests without losing packets or resetting either encoder.
+  const queue=viewer.queue;
+  for(const [width,height,rate] of [[1280,720,299],[640,360,132],[1280,720,299]]){
+    await stream({sessionID,type:'reconfigure',video:{width,height,max_bit_rate:rate,fps:30,rtcp_interval:.5}});
+    assert.equal(viewer.edge,1088);
+    assert.equal(viewer.queue,queue);
+    assert.equal(viewer.scaling,undefined);
+    assert.equal(viewer.waiting,false);
+    await sleep(80);
+  }
+  assert.equal(logs.filter(line=>line.includes('stream unchanged')).length,3);
+  assert(!logs.some(line=>line.includes('Preparing a full frame')));
+  assert.equal(reports,1);
   assert(peak<65536,`Overran a 64 KiB receiver at 20 Mbps (${peak} bytes)`);
   assert.equal((stamps[31]-stamps[1])>>>0,90000);
   // Leave the initial picture's feedback cooldown, then simulate a lost
@@ -323,13 +334,14 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert(reportsSeen.length>=2);
   for(let i=1;i<reportsSeen.length;i++){
     const a=reportsSeen[i-1],b=reportsSeen[i];
+    assert(Number(b.wall-a.wall)/2**32>=4.999);
     assert(Math.abs(((b.rtp-a.rtp)>>>0)-90000*Number(b.wall-a.wall)/2**32)<1.2);
   }
   const log=logs.join('\n');
   assert.match(log,/output 240x240/);
   assert.match(log,/Sync HTTP 401/);
   assert.match(log,/Snapshot .*270x270/);
-  assert.match(log,/Configured Name/);
+  assert.doesNotMatch(log,/Date applied/);
   assert.match(log,/max send gap/);
   assert(!log.includes(key));
   assert(!log.includes(k.toString('base64')));

@@ -53,11 +53,6 @@
         "default": true,
         "title": "Show swipe indicators"
       },
-      "dateName": {
-        "type": "boolean",
-        "default": false,
-        "title": "Use date as camera name (experimental)"
-      },
       "homeview": {
         "type": "string",
         "title": "HomeView IP Address"

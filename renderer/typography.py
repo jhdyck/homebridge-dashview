@@ -41,12 +41,13 @@ def measure(text, size, weight):
     return sum(size if picture else face.getlength(part) for part,picture in runs(text))
 
 
-def label(d,x,y,value,size,weight=450,color='#fcfcfc',width=1000,anchor='lm'):
+def label(d,x,y,value,size,weight=450,color='#fcfcfc',width=1000,anchor='lm',*,shrink=True):
     text = str(value)
     length = measure(text,size,weight)
     if length > width:
-        size = max(round(.83*size),int(size*width/length))
-        length = measure(text,size,weight)
+        if shrink:
+            size = max(round(.83*size),int(size*width/length))
+            length = measure(text,size,weight)
         if length > width:
             units = [unit for part,picture in runs(text) for unit in ([part] if picture else part)]
             low, high = 0,len(units)

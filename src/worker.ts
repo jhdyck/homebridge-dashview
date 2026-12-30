@@ -34,7 +34,6 @@ export class Worker extends EventEmitter {
       let msg;
       try { msg = JSON.parse(line); } catch { return; }
       if (msg.ready) { this.ffmpeg=msg.ready; this.emit('ready'); }
-      else if (msg.name) this.emit('name',msg.name);
       else if (msg.diagnostic && Object.hasOwn(messages,msg.diagnostic))
         this.emit('diagnostic',messages[msg.diagnostic]);
       else if (msg.streamError) this.emit('streamError');

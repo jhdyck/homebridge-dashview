@@ -37,6 +37,19 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             image=scene.render(readings(),theme=scene.palette(night))
             self.assertEqual(hashlib.sha256(image.tobytes()).hexdigest(),expected)
 
+    def test_calendar_titles_keep_their_size(self):
+        original = scene.ImageDraw.ImageDraw.text
+        titles = []
+        def record(draw, xy, text, *args, **kwargs):
+            if text.startswith(('Meeting', 'Book club')):
+                titles.append((text,kwargs['font'].size))
+            return original(draw,xy,text,*args,**kwargs)
+        with patch.object(scene.ImageDraw.ImageDraw,'text',record):
+            scene.render(readings('Meeting with a very long title '*3))
+        self.assertTrue(any(t.endswith('…') for t,_ in titles))
+        self.assertIn(('Book club',29),titles)
+        self.assertEqual({size for _,size in titles},{29})
+
     def test_footer_controls(self):
         for bar in (True,False):
             for indicators in (True,False):
@@ -105,13 +118,21 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             for day in (29,30):
                 dt.now.return_value=datetime(2026,12,day,0,0,tzinfo=ZoneInfo('America/Toronto'))
                 await d.refresh()
-            self.assertEqual(send.call_count,2)
-            send.assert_called_with(name='Wednesday, December 30')
-            self.assertIsNone(d.key[0][0][1])
-            d.config['dateName']=False
-            await d.refresh()
-            self.assertEqual(d.key[0][0][1],('Wednesday','December 30'))
-            d.current.folder.cleanup()
+                self.assertEqual(d.key[0][0][1],('Tuesday' if day==29 else 'Wednesday',f'December {day}'))
+                d.current.folder.cleanup()
+            send.assert_not_called()
+
+    def test_forecast_refresh_does_not_flash_delayed(self):
+        cache=worker.weather.ForecastCache()
+        city=Widget(lat=1,lon=2)
+        with patch.object(cache.pool,'submit') as submit, patch.object(worker.weather.time,'monotonic',return_value=1000):
+            cache.entries[(1,2)]=({'temp':3},1000,100,False)
+            self.assertEqual(cache.read(city)[1],'Current')
+            submit.assert_called_once()
+            cache.entries[(1,2)]=({'temp':3},1000,80,True)
+            self.assertEqual(cache.read(city)[1],'Delayed')
+            cache.entries[(1,2)]=({'temp':3},1180,100,False)
+            self.assertEqual(cache.read(city)[1],'Delayed')
 
     def test_scheduled_expiry(self):
         from personal import Feed

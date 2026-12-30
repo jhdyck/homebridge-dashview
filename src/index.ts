@@ -40,7 +40,7 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.2');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.3');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log,this.config.diagnostics===true);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
@@ -63,19 +63,6 @@ export class DashView {
 
   private diagnostic(message:string) {
     if(this.config.diagnostics===true) this.log.info(message);
-  }
-
-  private rename(name:string) {
-    if(this.config.dateName!==true || !name || this.abort.signal.aborted) return;
-    const {Service,Characteristic}=this.api.hap;
-    if(typeof this.accessory.updateDisplayName==='function') this.accessory.updateDisplayName(name);
-    else this.accessory.displayName=name;
-    const info=this.accessory.getService(Service.AccessoryInformation)!;
-    info.updateCharacteristic(Characteristic.Name,name);
-    // Name is read-only. ConfiguredName also supports event notifications.
-    // The Home database can still retain its own controller-assigned alias.
-    info.getCharacteristic(Characteristic.ConfiguredName).updateValue(name);
-    this.diagnostic('Date applied to camera Name and Configured Name. Apple Home can retain a saved label.');
   }
 
   private async location():Promise<Place|undefined>{
@@ -117,33 +104,21 @@ export class DashView {
         msg=>this.diagnostic(msg));
       const [python,place]=await Promise.all([setup(this.root,msg=>this.log.info(msg),this.abort.signal),this.location()]);
       if(this.abort.signal.aborted) return;
-      this.diagnostic(`DashView 1.1.2, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock, ${c.dateName===true?'date label':'centred date'}.`);
+      this.diagnostic(`DashView 1.1.3, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock.`);
       const worker=new Worker(python,{
         root:this.root,...place,diagnostics:c.diagnostics===true,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
         finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',
         accent:typeof c.accent==='string' && /^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
         secondsBar:c.secondsBar!==false,swipeIndicators:c.swipeIndicators!==false,
-        agenda:title(c.agenda,'Agenda'),groceries:title(c.groceries,'Groceries'),dateName:c.dateName===true
+        agenda:title(c.agenda,'Agenda'),groceries:title(c.groceries,'Groceries')
       });
       this.camera.attach(worker);
       this.watchdog=setTimeout(()=>worker.close(),60000);
-      worker.on('name',name=>this.rename(name));
       worker.on('diagnostic',message=>this.diagnostic(message));
       worker.once('ready',()=>{
         clearTimeout(this.watchdog);
         if(this.abort.signal.aborted) return;
         if(!this.published){
-          // Homebridge can append a unique discovery suffix on first publish.
-          // Preserve that network name and restore only the accessory label.
-          if(c.dateName===true){
-            const {Service,Characteristic}=this.api.hap;
-            const label=this.accessory.getService(Service.AccessoryInformation)!.getCharacteristic(Characteristic.Name);
-            const date=this.accessory.displayName;
-            label.once('change',({newValue})=>{
-              if(typeof newValue==='string' && newValue.startsWith(date+' ') && /^[0-9A-F]{4}$/.test(newValue.slice(date.length+1)))
-                queueMicrotask(()=>{ if(label.value===newValue) label.updateValue(date); });
-            });
-          }
           this.api.publishExternalAccessories(plugin,[this.accessory]);
           this.published=true;
           this.log.info('Camera ready. Add the nearby camera in Apple Home with your Homebridge pairing code.');

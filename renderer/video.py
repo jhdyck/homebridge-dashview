@@ -87,7 +87,9 @@ class CameraVideo:
         if edge != image.width:
             image = image.resize((edge,edge),Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        image.save(buf,'JPEG',quality=97,subsampling=0)
+        # Full-resolution stills avoid resampling. Keep the colour detail
+        # of small type while moderating the cost of the textured background.
+        image.save(buf,'JPEG',quality=93 if edge==image.width else 97,subsampling=0)
         return buf.getvalue()
 
 

@@ -40,8 +40,11 @@ for(const [field,options] of Object.entries(config.schema.properties)){
   if(options.type==='boolean') assert.equal(typeof options.default,'boolean');
 }
 assert.equal(config.schema.properties.diagnostics.default,false);
-const [pack]=JSON.parse(execFileSync(process.execPath,[process.env.npm_execpath,
+const packed=JSON.parse(execFileSync(process.execPath,[process.env.npm_execpath,
   'pack','--dry-run','--json','--ignore-scripts'],{encoding:'utf8'}));
+// npm 11 returned an array. npm 12 keys the result by package name.
+const pack=Array.isArray(packed) ? packed[0] : packed[pkg.name];
+assert.equal(pack.id,pkg.name+'@'+pkg.version);
 const paths=new Set(pack.files.map(file=>file.path));
 for(const path of [pkg.main,'README.md','LICENSE','config.schema.json','homebridge-ui/server.js',
   'homebridge-ui/public/settings.js','renderer/requirements.txt','renderer/worker.py','renderer/video.py',

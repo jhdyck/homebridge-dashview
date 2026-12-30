@@ -47,7 +47,7 @@ class Dashboard:
         self.city = Widget(kind='weather',lat=config.get('lat'),lon=config.get('lon'),unit='C')
         self.agenda = Widget(kind='agenda',name=config['agenda'],work=[WorkHours()])
         self.list = Widget(kind='groceries',name=config['groceries'])
-        self.current = self.key = self.live = self.name = None
+        self.current = self.key = self.live = None
         self.restart = False
         self.lock = asyncio.Lock()
         self.health = {}
@@ -62,12 +62,6 @@ class Dashboard:
         async with self.lock:
             now = datetime.now(self.zone) if self.zone else datetime.now().astimezone()
             date = (now.strftime('%A'),now.strftime('%B %d').replace(' 0',' '))
-            if self.config['dateName']:
-                name = ', '.join(date)
-                if name != self.name:
-                    self.name = name
-                    send(name=name)
-                date = None
             forecast,status = self.weather.read(self.city)[:2] if self.zone else (None,'Set location')
             if self.zone:
                 self.report('weather','weatherReady' if status=='Current' else 'weatherDelayed')

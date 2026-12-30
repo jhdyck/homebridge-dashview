@@ -8,7 +8,7 @@
 #dv h2{font-size:17px;font-weight:650;color:inherit;letter-spacing:-.3px}
 #dv h2 svg{height:22px;width:22px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7}
 #dv .line{justify-content:space-between}
-#dv .status,#dv .tag{font-size:12px;font-weight:500;padding:4px 9px;background:var(--soft);border-radius:16px}
+#dv .status{font-size:12px;font-weight:500;padding:4px 9px;background:var(--soft);border-radius:16px}
 #dv .online{color:#176640;background:#d5f2df}
 #dv.dark .online{color:#94efb8;background:#16402e}
 #dv .status:empty{display:none}
@@ -52,7 +52,6 @@
 #dv #key{font:13px ui-monospace,monospace}
 #dv #cities{margin-top:7px}
 #dv #notice{background:var(--soft);padding:12px;border-radius:10px}
-#dv .date{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1}
 #dv .caption{margin:0}
 @media(max-width:540px){#dv section{padding:13px}#dv #finishes{display:grid;grid-template-columns:1fr 1fr}#dv .entry{flex-wrap:wrap}#dv .entry input{min-width:min(9rem,100%)}#dv .colour{flex-wrap:nowrap}#dv #swatch{min-width:0}}
 </style>
@@ -88,8 +87,6 @@
       <div class="line"><label for="secondsBar">Show seconds bar</label><input type="checkbox" role="switch" class="switch" id="secondsBar"></div>
       <div class="line"><label for="swipeIndicators">Show swipe indicators</label><input type="checkbox" role="switch" class="switch" id="swipeIndicators"></div>
     </div>
-    <div class="split"><div class="line"><div class="date"><label for="dateName">Use today’s date as the camera name</label><span class="tag">Experimental</span></div><input type="checkbox" role="switch" class="switch" id="dateName"></div>
-      <small>Sends the date at local midnight and hides the centred date. Apple Home can keep a saved name. If the name stops updating, switch this off to show the date on the dashboard.</small></div>
   </section>
   <section aria-labelledby="nowPlaying">
     <div class="line"><h2 id="nowPlaying"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Now Playing</h2><span class="status" id="pairState"></span></div>
@@ -119,7 +116,7 @@
   <section aria-labelledby="support">
     <h2 id="support"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Diagnostics</h2>
     <div><div class="line"><label for="diagnostics">Show diagnostic logs</label><input type="checkbox" role="switch" class="switch" id="diagnostics" aria-describedby="logHelp"></div>
-      <small id="logHelp">Adds video timing, snapshot, camera name and sync status to the Homebridge log. Excludes widget contents, addresses and keys. Turn off after troubleshooting.</small></div>
+      <small id="logHelp">Adds video timing, stream changes, snapshot and sync status to the Homebridge log. Excludes widget contents, addresses and keys. Turn off after troubleshooting.</small></div>
   </section>
   <footer>Save and restart DashView to apply changes. Weather and location by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.</footer>
 </div>

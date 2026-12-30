@@ -333,7 +333,7 @@ def list_card(image,box,widget,data,status,scrolls,theme=DAY,*,paint_glass=True)
             d.rounded_rectangle((right-84,title_y-17,right,title_y+17),17,theme.accent)
             label(d,right-42,title_y,'Now',22,650,WHITE,76,'mm')
         label(d,left+25,title_y,title,title_size,570,theme.text,
-              width=right-left-25-(98 if active else 0))
+              width=right-left-25-(98 if active else 0),shrink=False)
         label(d,left+25,cy+(24 if full else 17),when+('  ·  Work' if source=='work' else ''),
               time_size,490,theme.detail,right-left-25)
 
