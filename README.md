@@ -42,6 +42,9 @@ City searches and forecast coordinates go to [Open-Meteo](https://open-meteo.com
 
 If the camera does not appear, check the Homebridge log for setup or port errors. Ensure that HomeKit discovery and UDP traffic work on your LAN. When moving from the original DashView, keep the old setup until the new camera works. Pairing and sync credentials are independent.
 
+- **Sync rejected** – Check the entire Server Address in Homebridge DashView Sync. The plugin defaults to port `8789`. The original DashView server normally uses `8788` on the same host. Copy the address from the plugin, then choose **Save & Sync** and check the last sync time.
+- **No Response** – Open the camera in Apple Home and check Homebridge logs for **[DashView] Camera start** and **Camera stopped**. The entries show the requested format, frame count and whether the controller sent feedback. Messages from **[Camera-ffmpeg]** refer to a separate camera. Include only the relevant DashView lines in a report and omit pairing codes, sync keys and personal data.
+
 ## Development
 
 Run `npm ci` and `npm test` with a supported Node version. Tests use a private Homebridge storage folder in `.local/hb` and loopback networking. Run `python3 test/renderer_test.py` with the packages in `renderer/requirements.txt` installed. The reference tests compare light and dark frames with the original DashView 1.16.0 renderer. Text shaping may vary by host, particularly with optional FriBidi support. The tests include both reference variants.

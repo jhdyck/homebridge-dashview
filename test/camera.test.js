@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {once} from 'node:events';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {createSocket} from 'node:dgram';
 import {randomBytes} from 'node:crypto';
 import {promisify} from 'node:util';
@@ -88,10 +89,23 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const sessionID='test';
   const response=await promisify(cam.prepareStream.bind(cam))({sessionID,addressVersion:'ipv4',targetAddress:'127.0.0.1',
     video:{port:sock.address().port,srtpCryptoSuite:0,srtp_key:k,srtp_salt:s}});
+  // Some controllers use a separate source port for their receiver reports.
+  const feedback=createSocket('udp4');
+  t.after(()=>feedback.close());
+  const report=rtcp.encrypt(Buffer.from([128,201,0,1,0,0,0,1]));
+  const viewer=cam.viewers.get(sessionID);
+  const received=once(viewer.socket,'message',{signal:AbortSignal.timeout(2000)});
+  feedback.send(report,response.video.port,'127.0.0.1');
+  await received;
+  assert.equal(viewer.feedback,true);
   const stamps=[];
-  let reports=0;
+  let reports=0,backlog=0,last=performance.now(),peak=0;
   sock.on('message',data=>{
     assert(data.length<=1200);
+    const now=performance.now();
+    backlog=Math.max(0,backlog-(now-last)*2500)+data.length;
+    peak=Math.max(peak,backlog);
+    last=now;
     if(data[1]===200){assert.equal(rtcp.decrypt(data)[1],200);reports++;return;}
     const pkt=RtpPacket.deSerialize(rtp.decrypt(data));
     assert.equal(pkt.header.ssrc,response.video.ssrc);
@@ -100,16 +114,25 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   });
   const stream=promisify(cam.handleStreamRequest.bind(cam));
   const enough=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
-  await stream({sessionID,type:'start',video:{width:1088,height:1088,fps:30,pt:99,mtu:1200,rtcp_interval:.5}});
+  await stream({sessionID,type:'start',video:{width:1088,height:1088,fps:30,profile:2,max_bit_rate:2000,pt:99,mtu:1200,rtcp_interval:.5}});
   await enough;
   assert(reports>0);
+  assert(peak<65536,`Overran a 64 KiB receiver at 20 Mbps (${peak} bytes)`);
   assert.equal((stamps[31]-stamps[1])>>>0,90000);
   stamps.length=0;
   const smaller=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
   await stream({sessionID,type:'reconfigure',video:{width:320,height:240,fps:15,max_bit_rate:250,rtcp_interval:.5}});
   await smaller;
   assert.equal((stamps[31]-stamps[16])>>>0,90000);
+  stamps.length=0;
+  const reduced=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
+  await stream({sessionID,type:'reconfigure',video:{width:544,height:544,fps:15,max_bit_rate:500,rtcp_interval:.5}});
+  await reduced;
+  assert.equal((stamps[31]-stamps[16])>>>0,90000);
   await stream({sessionID,type:'stop'});
+  await sleep(50);
+  assert.equal(viewer.pacing,undefined);
+  assert.equal(viewer.queuedBytes,0);
   assert.equal(cam.viewers.size,0);
   await call('/reset');
   assert.equal((await push(key,raw)).status,401);

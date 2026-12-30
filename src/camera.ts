@@ -1,6 +1,6 @@
 import {randomInt} from 'node:crypto';
 import {createSocket} from 'node:dgram';
-import {isIP} from 'node:net';
+import {isIP, SocketAddress} from 'node:net';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import type {CameraStreamingDelegate, PrepareStreamRequest, PrepareStreamCallback, StreamingRequest,
   StreamRequestCallback, SnapshotRequest, SnapshotRequestCallback, VideoInfo, Resolution} from '@homebridge/hap-nodejs';
@@ -34,7 +34,7 @@ export function* payloads(frame:Buffer,limit:number) {
 }
 
 class Viewer {
-  readonly ssrc = randomInt(1,0x80000000);
+  readonly ssrc = randomInt(1,0x1000000);
   readonly socket;
   private rtp:SrtpSession;
   private rtcp:SrtcpSession;
@@ -46,45 +46,66 @@ class Viewer {
   private timeout?:NodeJS.Timeout;
   private scaling?:ChildProcessWithoutNullStreams;
   private waiting = true;
+  private queue:Buffer[]=[];
+  private queuedBytes=0;
+  private pacing?:NodeJS.Timeout;
+  private closed=false;
+  private frames=0;
+  private feedback=false;
   video?:VideoInfo;
 
-  constructor(readonly request:PrepareStreamRequest, private fail:()=>void) {
+  constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void) {
     this.socket = createSocket(request.addressVersion==='ipv6'?'udp6':'udp4');
     const {srtp_key:key,srtp_salt:salt} = request.video;
     const config = {profile:ProtectionProfileAes128CmHmacSha1_80,keys:{
       localMasterKey:key,localMasterSalt:salt,remoteMasterKey:key,remoteMasterSalt:salt}};
     this.rtp = new SrtpSession(config);
     this.rtcp = new SrtcpSession(config);
-    this.socket.on('message',packet=>{
-      try { this.rtcp.decrypt(packet); this.arm(); } catch { /* Ignore unrelated UDP traffic. */ }
+    // A controller can return SRTCP from another port on the same host.
+    const family=request.addressVersion;
+    const peer=new SocketAddress({family,address:request.targetAddress}).address;
+    this.socket.on('message',(packet,remote)=>{
+      if(packet.length<22 || packet[1]<192 || packet[1]>223) return;
+      try {
+        if(new SocketAddress({family,address:remote.address}).address!==peer) return;
+        this.rtcp.decrypt(packet);
+        this.feedback=true;
+        this.arm();
+      } catch { /* Ignore unrelated UDP traffic. */ }
     });
     this.arm();
   }
 
   arm() {
     clearTimeout(this.timeout);
-    this.timeout=setTimeout(this.fail,30000);
+    this.timeout=setTimeout(()=>this.fail(this.video?'no camera feedback for 30 seconds':'start timed out'),30000);
   }
 
   configure(video:VideoInfo,ffmpeg:string) {
     const {width:w,height:h,fps} = video;
-    if (!resolutions.some(([x,y,f])=>x===w && y===h && f===fps)) throw Error('Unsupported video size');
+    if (!Number.isInteger(fps) || fps<1 || !resolutions.some(([x,y,f])=>x===w && y===h && fps<=f))
+      throw Error('Unsupported video size');
+    const prior=this.video;
     this.video=video;
     this.arm();
+    // Bitrate-only reconfiguration must not interrupt the native stream.
+    if(prior && prior.width===w && prior.height===h && prior.fps===fps &&
+      (!this.scaling || prior.max_bit_rate===video.max_bit_rate)) return;
+    this.clearQueue();
     this.waiting=true;
     this.scaling?.kill('SIGKILL');
     this.scaling=undefined;
-    if (w===1088) return;
-    // The native HomeView stream never gets a second lossy encode.
+    if (w===1088 && fps===30 && (video.profile??2)===2) return;
+    // The native 30 fps High profile stream never gets a second lossy encode.
     const proc=this.scaling=spawn(ffmpeg,['-loglevel','error','-probesize','32','-analyzeduration','0',
       '-threads','1','-r','30','-f','h264','-i','pipe:0','-an','-vf',
       `fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`,
-      '-c:v','libx264','-threads','2','-tune','zerolatency','-preset','veryfast','-profile:v','high',
-      '-g',String(fps),'-b:v',Math.max(64,video.max_bit_rate)+'k','-x264-params','aud=1:repeat-headers=1',
+      '-c:v','libx264','-threads','2','-tune','zerolatency','-preset','veryfast','-profile:v',['baseline','main','high'][video.profile]??'high',
+      '-g',String(fps),'-b:v',Math.max(64,video.max_bit_rate||1000)+'k','-x264-params','aud=1:repeat-headers=1',
       '-f','h264','pipe:1']);
     let buf:Buffer=Buffer.alloc(0);
     proc.stderr.resume();
-    const failed=()=>{ if(this.scaling===proc) this.fail(); };
+    const failed=()=>{ if(this.scaling===proc) this.fail('video conversion failed'); };
     proc.on('error',failed).on('close',failed);
     proc.stdin.on('error',failed);
     proc.stdout.on('data',chunk=>{
@@ -103,18 +124,52 @@ class Viewer {
     if(!this.video || (this.waiting && !keyframe)) return;
     this.waiting=false;
     if (!this.scaling) this.send(data);
-    else if (this.scaling.stdin.writableLength>2*1024*1024) this.fail();
+    else if (this.scaling.stdin.writableLength>2*1024*1024) this.fail('video conversion stalled');
     else this.scaling.stdin.write(data);
   }
 
+  get stats() {
+    return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback`;
+  }
+
+  private clearQueue(){
+    clearTimeout(this.pacing);
+    this.pacing=undefined;
+    this.queue=[];
+    this.queuedBytes=0;
+  }
+
+  // Drain at most ~14 Mbit/s in small batches. Sending a whole keyframe in
+  // one tick can exhaust a Wi-Fi receiver's queue before it sees the IDR.
+  private drain(){
+    this.pacing=undefined;
+    try {
+      const {video,targetAddress}=this.request;
+      let budget=3600;
+      while(this.queue.length && this.queue[0].length<=budget){
+        const packet=this.queue.shift()!;
+        budget-=packet.length;
+        this.queuedBytes-=packet.length;
+        this.socket.send(packet,video.port,targetAddress);
+      }
+      if(this.queue.length) this.pacing=setTimeout(()=>this.drain(),2);
+    } catch { this.fail('UDP send failed'); }
+  }
+
+  private enqueue(packet:Buffer){
+    this.queuedBytes+=packet.length;
+    this.queue.push(packet);
+  }
+
   private send(frame:Buffer) {
+    if(this.closed) return;
     const v=this.video!;
     try {
       const limit=Math.min(1200,Math.max(200,(v.mtu||1200)-32));
       for(const {data,marker} of payloads(frame,limit)) {
         const header=new RtpHeader({marker,ssrc:this.ssrc,payloadType:v.pt,
           sequenceNumber:this.seq,timestamp:this.timestamp});
-        this.socket.send(this.rtp.encrypt(data,header));
+        this.enqueue(this.rtp.encrypt(data,header));
         this.seq=(this.seq+1)&65535;
         this.packetCount=(this.packetCount+1)>>>0;
         this.octetCount=(this.octetCount+data.length)>>>0;
@@ -124,14 +179,19 @@ class Viewer {
         const ntpTimestamp=(BigInt(now)+2208988800000n)*4294967296n/1000n;
         const senderInfo=new RtcpSenderInfo({ntpTimestamp,rtpTimestamp:this.timestamp,
           packetCount:this.packetCount,octetCount:this.octetCount});
-        this.socket.send(this.rtcp.encrypt(new RtcpSrPacket({ssrc:this.ssrc,senderInfo}).serialize()));
+        this.enqueue(this.rtcp.encrypt(new RtcpSrPacket({ssrc:this.ssrc,senderInfo}).serialize()));
         this.reportAt=now+Math.max(500,v.rtcp_interval*1000);
       }
-      this.timestamp=(this.timestamp+90000/v.fps)>>>0;
-    } catch { this.fail(); }
+      this.timestamp=(this.timestamp+Math.round(90000/v.fps))>>>0;
+      this.frames++;
+      if(this.queuedBytes>512*1024) return this.fail('video send queue stalled');
+      if(!this.pacing) this.drain();
+    } catch { this.fail('video packetization failed'); }
   }
 
   close(){
+    this.closed=true;
+    this.clearQueue();
     clearTimeout(this.timeout);
     this.scaling?.kill('SIGKILL');
     this.scaling=undefined;
@@ -143,12 +203,15 @@ export class Camera implements CameraStreamingDelegate {
   private viewers=new Map<string,Viewer>();
   private live=false;
   worker?:Worker;
-  constructor(private forceStop:(id:string)=>void) {}
+  constructor(private forceStop:(id:string)=>void, private log:Pick<Console,'info'|'warn'>) {}
 
   attach(worker:Worker){
     this.worker=worker;
     worker.on('frame',(data,key)=>{for(const viewer of this.viewers.values()) viewer.frame(data,key);});
-    worker.on('streamError',()=>this.close());
+    worker.on('streamError',()=>{
+      this.log.warn('Dashboard encoder stopped unexpectedly.');
+      this.close();
+    });
     worker.on('closed',()=>{this.worker=undefined; this.close();});
   }
 
@@ -164,16 +227,17 @@ export class Camera implements CameraStreamingDelegate {
       srtp_key.length!==16 || srtp_salt.length!==14 || this.viewers.has(id))
       return cb(Error('Camera not ready or invalid stream parameters'));
     let prepared=false;
-    const fail=()=>{
-      if(!this.viewers.has(id)) return;
+    const fail=(reason:string)=>{
+      if(this.viewers.get(id)!==viewer) return;
+      this.log.warn(`Camera stream failed (${reason}, ${viewer.stats}).`);
       this.stop(id);
       if(prepared) this.forceStop(id); else cb(Error('Could not open camera transport'));
     };
     const viewer=new Viewer(req,fail);
     this.viewers.set(id,viewer);
-    viewer.socket.on('error',fail);
-    viewer.socket.connect(port,req.targetAddress,()=>{
-      if(!this.viewers.has(id)) return;
+    viewer.socket.on('error',err=>fail((err as NodeJS.ErrnoException).code||'UDP error'));
+    viewer.socket.bind(0,()=>{
+      if(this.viewers.get(id)!==viewer) return;
       prepared=true;
       cb(undefined,{video:{port:viewer.socket.address().port,ssrc:viewer.ssrc,srtp_key,srtp_salt}});
     });
@@ -184,13 +248,20 @@ export class Camera implements CameraStreamingDelegate {
     if(req.type==='stop') { this.stop(id); return cb(); }
     const viewer=this.viewers.get(id);
     if(!viewer || !this.worker) return cb(Error('Unknown camera session'));
+    const {width,height,fps,max_bit_rate}=req.video;
+    const format=`${width}x${height} at ${fps} fps, requested ${max_bit_rate} kbps`;
     try {
       viewer.configure({...viewer.video!,...req.video},this.worker.ffmpeg);
+      this.log.info(`Camera ${req.type} (${format}).`);
       if(!this.live){
         this.live=true;
-        this.worker.request('live').catch(()=>this.close());
+        this.worker.request('live').catch(()=>{
+          this.log.warn('Dashboard renderer could not start video.');
+          this.close();
+        });
       }
     } catch {
+      this.log.warn(`Camera request failed (${format}).`);
       this.stop(id);
       return cb(Error('Unsupported camera request'));
     }
@@ -198,7 +269,9 @@ export class Camera implements CameraStreamingDelegate {
   }
 
   private stop(id:string){
-    this.viewers.get(id)?.close();
+    const viewer=this.viewers.get(id);
+    if(viewer?.video) this.log.info(`Camera stopped (${viewer.stats}).`);
+    viewer?.close();
     this.viewers.delete(id);
     if(this.live && !Array.from(this.viewers.values()).some(v=>v.video)){
       this.live=false;

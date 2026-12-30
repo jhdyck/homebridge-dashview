@@ -39,13 +39,13 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.0');
-    this.camera=new Camera(id=>controller.forceStopStreamingSession(id));
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.1');
+    this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
       streamingOptions:{
         supportedCryptoSuites:[hap.SRTPCryptoSuites.AES_CM_128_HMAC_SHA1_80],
-        video:{codec:{profiles:[hap.H264Profile.HIGH],levels:[hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]},resolutions}
+        video:{codec:{profiles:[hap.H264Profile.HIGH,hap.H264Profile.MAIN,hap.H264Profile.BASELINE],levels:[hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]},resolutions}
       }
     });
     this.accessory.configureController(controller);

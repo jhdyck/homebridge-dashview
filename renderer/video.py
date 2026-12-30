@@ -162,7 +162,7 @@ def camera_command(camera, scroll_time):
     graph.append('[seconds]format=yuv420p[v]')
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
-            '-profile:v','high','-bf','0','-g',rate,'-crf','13','-colorspace','bt709',
+            '-profile:v','high','-bf','0','-g',rate,'-crf','13','-maxrate','3500k','-bufsize','900k','-colorspace','bt709',
             '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
             '-x264-params','aud=1:repeat-headers=1:scenecut=0:rc-lookahead=0:force-cfr=1']
     return cmd+['-flush_packets','1','-f','h264','pipe:1']
