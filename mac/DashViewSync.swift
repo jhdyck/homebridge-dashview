@@ -12,27 +12,40 @@ private final class Sync: ObservableObject {
     @Published var form = ConnectionInfo()
     @Published var calendars: [EKCalendar] = []
     @Published var lists: [EKCalendar] = []
-    @Published var status = "Choose sources, then enter your Homebridge details."
+    @Published var status = "Enter the server address and sync key from Homebridge."
     @Published var busy = false
     @Published var paired = false
     @Published var confirmDisconnect = false
+    #if !AD_HOC
     @Published var loginStatus = SMAppService.mainApp.status
     @Published var loginError: String?
+    #endif
     @Published var lastSuccess: Date?
     @Published var syncFailed = false
-    var loginEnabled: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
-    var canConnect: Bool { form.valid && (try? form.destination()) != nil }
-    var hasChanges: Bool { paired && form != saved }
+    var hasChanges: Bool { saved != nil && form != saved }
+    var saveLabel: String { form.hasSources || paired ? "Save & Sync" : "Save Connection" }
+    var savedDetails: Bool { saved != nil }
 
+    #if !AD_HOC
+    var loginEnabled: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
     func setLogin(_ enabled: Bool) {
         loginError = nil
         do {
             if enabled { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
         } catch {
-            loginError = "Check that DashView Sync is in Applications. " + error.localizedDescription
+            loginError = "macOS could not update this setting. Use Login Items to add or remove DashView Sync."
         }
         loginStatus = SMAppService.mainApp.status
+    }
+
+    #endif
+
+    func refreshSettings() {
+        #if !AD_HOC
+        loginStatus = SMAppService.mainApp.status
+        #endif
+        refresh()
     }
 
     private let store = EKEventStore()
@@ -135,32 +148,39 @@ private final class Sync: ObservableObject {
             if let link = try Vault.load() {
                 saved = link
                 form = link
-                paired = true
-                Task { await syncNow() }
+                paired = link.valid
+                if paired { Task { await syncNow() } }
+                else { status = link.setupError ?? Self.chooseSources }
             }
         } catch { fail(error) }
         startMonitoring()
     }
 
-    func syncNow() async { if let link = saved { await send(link) } }
+    private static let chooseSources = "Connection saved in Keychain. Choose calendars or reminder lists to start syncing."
+    func syncNow() async { if paired, let link = saved { await send(link) } }
 
     private func fail(_ error: Error) {
         syncFailed = true
         status = error.localizedDescription
     }
 
+    func openPrivacy(_ kind: EKEntityType) {
+        let pane = kind == .event ? "Calendars" : "Reminders"
+        let path = "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane
+        if let url = URL(string: path), NSWorkspace.shared.open(url) { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+    }
+
     func allow(_ kind: EKEntityType) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        defer { refresh() }
         do {
             let granted: Bool
             if kind == .event { granted = try await store.requestFullAccessToEvents() }
             else { granted = try await store.requestFullAccessToReminders() }
-            refresh()
-            guard granted else {
-                throw Problem("Allow full access in System Settings → Privacy & Security, then refresh.")
-            }
+            guard granted else { return }
             status = "Select the sources you want to show."
             syncFailed = false
         } catch { fail(error) }
@@ -216,8 +236,31 @@ private final class Sync: ObservableObject {
     }
 
     func connect() async {
-        form.address = form.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        form.key = form.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy else { return }
+        form = form.normalized
+        if let message = form.setupError {
+            if form.keyBytes == nil || (try? form.destination()) == nil { tab = 0 }
+            fail(Problem(message))
+            return
+        }
+        if !form.hasSources && paired {
+            fail(Problem("Select at least one source or disconnect to clear the dashboard."))
+            return
+        }
+        // A saved setup can exist without access to either EventKit store.
+        // Never send an empty snapshot or keep the Mac awake during setup.
+        if !paired {
+            do {
+                var details = form
+                details.calendars = [:]
+                details.lists = []
+                try Vault.save(details)
+                saved = details
+                syncFailed = false
+                status = Self.chooseSources
+                if !form.hasSources { return }
+            } catch { fail(error); return }
+        }
         await send(form, connect: true)
     }
 
@@ -227,7 +270,7 @@ private final class Sync: ObservableObject {
         defer { busy = false }
         do {
             guard link.valid else { throw Problem("Check your sync key and calendar hours.") }
-            if let old = saved, try old.destination() != link.destination(), old.key == link.key {
+            if paired, let old = saved, try old.destination() != link.destination(), old.key == link.key {
                 throw Problem("For a new server, copy its own key from Homebridge.")
             }
             let version = revision
@@ -237,13 +280,7 @@ private final class Sync: ObservableObject {
             else { data = try await snapshot(link) }
             try await Transport.upload(data, to: link)
             if connect {
-                do { try Vault.save(link) }
-                catch {
-                    saved = nil
-                    paired = false
-                    startMonitoring()
-                    throw error
-                }
+                try Vault.save(link)
                 saved = link
                 paired = true
                 startMonitoring()
@@ -275,6 +312,11 @@ private final class Sync: ObservableObject {
             startMonitoring()
             lastSuccess = nil
             form = ConnectionInfo()
+            syncFailed = false
+            guard old.hasSources else {
+                status = "Saved connection removed from Keychain."
+                return
+            }
             status = "Clearing the dashboard…"
             do {
                 try await Transport.upload(Snapshot(groceries: [], events: []), to: old)
@@ -350,8 +392,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func syncNow() { Task { await sync.syncNow() } }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func showSettings() {
-        sync.loginStatus = SMAppService.mainApp.status
-        sync.refresh()
+        sync.refreshSettings()
         if preferences == nil {
             let controller = NSHostingController(rootView: Connection(sync: sync))
             let window = NSWindow(contentViewController: controller)
@@ -435,15 +476,15 @@ private struct Connection: View {
     @ViewBuilder private var server: some View {
         Form {
             Section {
-                TextField("Server address", text: $sync.form.address, prompt: Text("http://homebridge.local:8789"))
+                TextField("Server address", text: $sync.form.address, prompt: Text(verbatim: "http://homebridge.local:8789"))
                     .autocorrectionDisabled()
                 SecureField("Sync key", text: $sync.form.key, prompt: Text("Paste the key from Homebridge"))
-                if !sync.form.address.isEmpty && (try? sync.form.destination()) == nil {
+                if !sync.form.address.isEmpty && (try? sync.form.normalized.destination()) == nil {
                     Text("Use a local IP address or .local hostname with its port, or an HTTPS address.")
                         .foregroundStyle(.secondary)
                 }
-                if !sync.form.key.isEmpty && sync.form.key.count != 43 {
-                    Text("The sync key should contain 43 characters.").foregroundStyle(.secondary)
+                if !sync.form.key.isEmpty && sync.form.normalized.keyBytes == nil {
+                    Text("Paste all 43 characters of your sync key.").foregroundStyle(.secondary)
                 }
             } header: {
                 Label("Homebridge", systemImage: "house").font(.headline)
@@ -451,17 +492,28 @@ private struct Connection: View {
                 Text("Copy both values from Calendar & Reminders in Homebridge DashView 1.1 or later. The payload is encrypted and the connection is stored in Keychain.")
             }
             Section {
+                #if !AD_HOC
                 Toggle("Open at login", isOn: Binding(get: { sync.loginEnabled }, set: sync.setLogin))
                     .toggleStyle(.switch)
+                if sync.loginStatus == .requiresApproval {
+                    Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let error = sync.loginError {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                #else
+                LabeledContent("Open at login") {
+                    Button("Manage in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                Text("In Open at Login, click + and choose DashView Sync from Applications. To stop, select the app and click −.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                #endif
                 Toggle("Keep Mac awake on external power", isOn: $sync.preventIdle).toggleStyle(.switch)
                 if sync.preventIdle {
                     Text(sync.powerStatus + " The display can sleep. Closing the lid or choosing Sleep can still pause sync. Uses more energy.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if sync.loginStatus == .requiresApproval {
-                    Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                }
-                if let error = sync.loginError { Text(error).foregroundStyle(.secondary) }
             } footer: {
                 Text("Closing this window keeps DashView Sync running in the menu bar.")
             }
@@ -477,15 +529,15 @@ private struct Connection: View {
         let choices = events ? sync.calendars : sync.lists
         let selected = events ? Set(sync.form.calendars.keys) : sync.form.lists
         let missing = selected.subtracting(choices.map(\.calendarIdentifier))
-        let allowed = EKEventStore.authorizationStatus(for: kind) == .fullAccess
+        let permission = EKEventStore.authorizationStatus(for: kind)
+        let allowed = permission == .fullAccess
+        let category = events ? "Calendars" : "Reminders"
         return VStack(spacing: 0) {
             HStack {
                 Text(events ? "Agenda" : "Reminders").font(.headline)
                 Text("\(selected.count) selected").font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                if allowed {
-                    Button("Refresh", systemImage: "arrow.clockwise") { sync.refresh() }
-                }
+                Button("Refresh", systemImage: "arrow.clockwise") { sync.refresh() }
             }.padding(.horizontal, 20).padding(.vertical, 10)
             if allowed && choices.count > 6 {
                 TextField("Search by name or account", text: $sync.search).textFieldStyle(.roundedBorder)
@@ -500,11 +552,21 @@ private struct Connection: View {
                         VStack(spacing: 12) {
                             Image(systemName: events ? "calendar" : "checklist").font(.largeTitle).foregroundStyle(.secondary)
                             Text(events ? "Choose calendars to share" : "Choose reminder lists to share").font(.headline)
-                            Text("macOS requires full access to read these items. DashView Sync never edits them.")
-                                .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                            Button(events ? "Allow Calendar Access…" : "Allow Reminders Access…") {
-                                Task { await sync.allow(kind) }
-                            }.buttonStyle(.borderedProminent)
+                            if permission == .restricted {
+                                Text("Access is restricted on this Mac. Check Screen Time or contact your administrator.")
+                            } else if permission == .denied {
+                                Text("In System Settings → Privacy & Security → " + category + ", enable Full Access for DashView Sync. Come back here to choose what to share.")
+                                    .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                                Button("Open " + category + " Settings…") { sync.openPrivacy(kind) }
+                                    .buttonStyle(.borderedProminent)
+                            } else {
+                                Text("macOS requires full access to read these items. DashView Sync never edits them.")
+                                    .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                                Button(events ? "Allow Calendar Access…" : "Allow Reminders Access…") {
+                                    Task { await sync.allow(kind) }
+                                }.buttonStyle(.borderedProminent)
+                                Button("Open Privacy Settings…") { sync.openPrivacy(kind) }
+                            }
                         }.frame(maxWidth: .infinity).padding(24)
                     } else if choices.isEmpty { Text("No sources available on this Mac.") }
                     if !missing.isEmpty {
@@ -587,29 +649,29 @@ private struct Connection: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity).disabled(sync.busy)
             Divider()
             HStack(spacing: 12) {
-                if sync.paired {
-                    Button("Disconnect…", role: .destructive) { sync.confirmDisconnect = true }.disabled(sync.busy)
+                if sync.savedDetails {
+                    Button(sync.paired ? "Disconnect…" : "Forget…", role: .destructive) { sync.confirmDisconnect = true }.disabled(sync.busy)
                 }
                 Text(sync.hasChanges && !sync.syncFailed ? "Save to apply your changes." : sync.status)
                     .font(.callout).foregroundStyle(sync.syncFailed ? Color.red : Color.secondary)
                     .textSelection(.enabled).lineLimit(4).help(sync.status)
                 Spacer()
-                Button("Save & Sync") { Task { await sync.connect() } }
+                Button(sync.saveLabel) { Task { await sync.connect() } }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(sync.busy || !sync.canConnect)
+                    .disabled(sync.busy)
             }.padding(16)
         }
         .frame(minWidth: 510, minHeight: 510)
         .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
         .tint(Color(red: 0.76, green: 0.16, blue: 0.21))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            sync.loginStatus = SMAppService.mainApp.status
+            sync.refreshSettings()
         }
-        .alert("Disconnect this Mac?", isPresented: $sync.confirmDisconnect) {
+        .alert(sync.paired ? "Disconnect this Mac?" : "Forget this connection?", isPresented: $sync.confirmDisconnect) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect", role: .destructive) { Task { await sync.disconnect() } }
+            Button(sync.paired ? "Disconnect" : "Forget", role: .destructive) { Task { await sync.disconnect() } }
         } message: {
-            Text("This removes the saved connection and asks Homebridge to clear the displayed events and reminders. Your originals are unchanged.")
+            Text(sync.paired ? "This removes the saved connection and asks Homebridge to clear the displayed events and reminders. Your originals are unchanged." : "Remove the saved server address and key from Keychain?")
         }
     }
 }

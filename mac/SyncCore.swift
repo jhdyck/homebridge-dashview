@@ -39,10 +39,30 @@ struct ConnectionInfo: Codable, Equatable {
     var key = ""
     var calendars = [String: Visibility]()
     var lists = Set<String>()
-    var valid: Bool {
-        !address.isEmpty && key.count == 43 && (!calendars.isEmpty || !lists.isEmpty) &&
-        calendars.values.allSatisfy(\.valid)
+    var hasSources: Bool { !calendars.isEmpty || !lists.isEmpty }
+    var normalized: Self {
+        var copy = self
+        copy.address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return copy
     }
+    var keyBytes: Data? {
+        guard key.utf8.count == 43,
+              key.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                  (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        let encoded = key.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard let bytes = Data(base64Encoded: encoded + "="), bytes.count == 32,
+              bytes.base64EncodedString() == encoded + "=" else { return nil }
+        return bytes
+    }
+    var setupError: String? {
+        if address.isEmpty { return "Enter your Homebridge server address in Connection." }
+        if (try? destination()) == nil { return "Use the server address shown in Homebridge, including http:// and the port." }
+        if keyBytes == nil { return "Paste the full 43-character sync key from Homebridge in Connection." }
+        if !calendars.values.allSatisfy(\.valid) { return "Check the days and hours for each scheduled calendar." }
+        return nil
+    }
+    var valid: Bool { hasSources && setupError == nil }
     func destination() throws -> URL {
         guard let c = URLComponents(string: address), let url = c.url,
               let host = c.host?.lowercased(), !host.isEmpty,
@@ -160,8 +180,7 @@ enum Transport {
     }
     static func upload(_ snapshot: Snapshot, to link: ConnectionInfo) async throws {
         let url = try link.destination().appending(path: "sync/v2")
-        let encoded = link.key.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        guard let bytes = Data(base64Encoded: encoded + "="), bytes.count == 32 else {
+        guard let bytes = link.keyBytes else {
             throw Problem("Copy the full sync key from Homebridge.")
         }
         let key = SymmetricKey(data: bytes)

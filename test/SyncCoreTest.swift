@@ -22,6 +22,26 @@ struct CoreTest {
         for address in ["http://example.org", "file:///tmp", "http://a:b@localhost", "http://127.0.0.1/x"] {
             precondition((try? ConnectionInfo(address: address).destination()) == nil)
         }
+        // Setup must be savable before either calendar or reminder access.
+        let key = String(repeating: "A", count: 43)
+        let draft = ConnectionInfo(address: " http://homebridge.local:8789\n", key: key + "\n").normalized
+        precondition(draft.setupError == nil && draft.keyBytes?.count == 32)
+        precondition(!draft.hasSources && !draft.valid)
+        let restoredDraft = try JSONDecoder().decode(ConnectionInfo.self, from: JSONEncoder().encode(draft))
+        precondition(restoredDraft == draft)
+        var selected = draft
+        selected.lists = ["one"]
+        precondition(selected.valid)
+        selected.lists = []
+        selected.calendars = ["one":Visibility()]
+        precondition(selected.valid)
+        selected.key = String(repeating: "!", count: 43)
+        precondition(selected.setupError != nil && !selected.valid)
+        selected = draft
+        selected.address = "http://127.0.0.1:8789"
+        precondition(selected.setupError == nil)
+        selected.address = "https://example.com/invalid"
+        precondition(selected.setupError != nil)
         var link = ConnectionInfo(address: "http://127.0.0.1:48790", calendars: ["one":rule,"two":Visibility()], lists:["a","b"])
         let restored = try JSONDecoder().decode(ConnectionInfo.self, from: JSONEncoder().encode(link))
         precondition(link == restored)
