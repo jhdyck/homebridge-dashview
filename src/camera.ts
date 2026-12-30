@@ -41,6 +41,25 @@ export function* payloads(frame:Buffer,limit:number) {
   }
 }
 
+// A receiver report can be followed by picture loss (RFC 4585) or
+// full intra request (RFC 5104) feedback in the same compound RTCP packet.
+export function requestsPicture(packet:Buffer,ssrc:number){
+  for(let offset=0;offset+4<=packet.length;){
+    const size=4*(packet.readUInt16BE(offset+2)+1);
+    if((packet[offset]>>6)!==2 || offset+size>packet.length) return false;
+    if(packet[offset+1]===206 && size>=12){
+      const fmt=packet[offset]&31;
+      if(fmt===1 && packet.readUInt32BE(offset+8)===ssrc) return true;
+      if(fmt===4){
+        for(let i=offset+12;i+8<=offset+size;i+=8)
+          if(packet.readUInt32BE(i)===ssrc) return true;
+      }
+    }
+    offset+=size;
+  }
+  return false;
+}
+
 class Viewer {
   readonly ssrc = randomInt(1,0x1000000);
   readonly socket;
@@ -65,7 +84,8 @@ class Viewer {
   private feedback=false;
   video?:VideoInfo;
 
-  constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void, private info:(message:string)=>void) {
+  constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void, private info:(message:string)=>void,
+    requestPicture:()=>void) {
     const type=request.addressVersion==='ipv6'?'udp6':'udp4';
     this.socket=createSocket(type);
     // Reserve a distinct local return port for HomeKit. No audio is captured or sent.
@@ -82,7 +102,8 @@ class Viewer {
       if(packet.length<22 || packet[1]<192 || packet[1]>223) return;
       try {
         if(new SocketAddress({family,address:remote.address}).address!==peer) return;
-        this.rtcp.decrypt(packet);
+        const report=this.rtcp.decrypt(packet);
+        if(this.frames && !this.scaling && requestsPicture(report,this.ssrc)) requestPicture();
         if(!this.feedback) this.info('Camera received controller feedback.');
         this.feedback=true;
         this.arm();
@@ -143,6 +164,8 @@ class Viewer {
     else if (this.scaling.stdin.writableLength>2*1024*1024) this.fail('video conversion stalled');
     else this.scaling.stdin.write(data);
   }
+
+  get needsPicture() { return this.waiting; }
 
   get stats() {
     return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback`;
@@ -226,12 +249,27 @@ class Viewer {
 export class Camera implements CameraStreamingDelegate {
   private viewers=new Map<string,Viewer>();
   private live=false;
+  private lastPicture=-Infinity;
+
+  private requestPicture(joining=false){
+    // A new decoder needs an IDR immediately. Coalesce repeated loss
+    // reports from both viewers while an IDR is still on its way.
+    if(!this.live || !this.worker || (!joining && performance.now()-this.lastPicture<1500)) return;
+    this.lastPicture=performance.now();
+    this.worker.request('keyframe').catch(()=>{
+      this.log.warn('Dashboard renderer could not refresh video.');
+      this.close();
+    });
+  }
   worker?:Worker;
   constructor(private forceStop:(id:string)=>void, private log:Pick<Console,'info'|'warn'>) {}
 
   attach(worker:Worker){
     this.worker=worker;
-    worker.on('frame',(data,key)=>{for(const viewer of this.viewers.values()) viewer.frame(data,key);});
+    worker.on('frame',(data,key)=>{
+      if(key) this.lastPicture=performance.now();
+      for(const viewer of this.viewers.values()) viewer.frame(data,key);
+    });
     worker.on('streamError',()=>{
       this.log.warn('Dashboard encoder stopped unexpectedly.');
       this.close();
@@ -260,7 +298,7 @@ export class Camera implements CameraStreamingDelegate {
       this.stop(id);
       if(prepared) this.forceStop(id); else cb(Error('Could not open camera transport'));
     };
-    const viewer=new Viewer(req,fail,message=>this.log.info(message));
+    const viewer=new Viewer(req,fail,message=>this.log.info(message),()=>this.requestPicture());
     this.viewers.set(id,viewer);
     let listening=0;
     const ready=()=>{
@@ -295,7 +333,7 @@ export class Camera implements CameraStreamingDelegate {
           this.log.warn('Dashboard renderer could not start video.');
           this.close();
         });
-      }
+      } else if(viewer.needsPicture) this.requestPicture(true);
     } catch {
       this.log.warn(`Camera request failed (${format}).`);
       this.stop(id);

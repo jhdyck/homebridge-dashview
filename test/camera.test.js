@@ -15,7 +15,7 @@ import {REQUIRED_VIDEO_RESOLUTIONS} from '../node_modules/@homebridge/hap-nodejs
 import {HomebridgeAPI} from '../node_modules/homebridge/dist/api.js';
 import register,{DashView} from '../dist/index.js';
 import {candidates,select} from '../dist/location.js';
-import {payloads} from '../dist/camera.js';
+import {payloads,requestsPicture} from '../dist/camera.js';
 
 test('city, region and country disambiguate names',()=>{
   const rows=['Ontario','Quebec'].map(admin1=>({admin1,name:'Waterloo',country:'Canada',
@@ -24,6 +24,18 @@ test('city, region and country disambiguate names',()=>{
   const name='Waterloo, Ontario, Canada';
   assert.equal(select(candidates(rows,name),name).zone,'America/Toronto');
   assert.equal(candidates(rows,'Austin').length,0);
+});
+
+test('compound feedback requests a new picture only for the affected viewer',()=>{
+  const rr=Buffer.from('80c9000100000001','hex');
+  const pli=Buffer.from('81ce00020000000100000002','hex');
+  const fir=Buffer.from('84ce000400000001000000000000000201000000','hex');
+  for(const msg of [pli,fir]){
+    assert(requestsPicture(Buffer.concat([rr,msg]),2));
+    assert(!requestsPicture(msg,3));
+    assert(!requestsPicture(msg.subarray(0,-1),2));
+  }
+  assert(!requestsPicture(rr,2));
 });
 
 test('RTP packetization preserves all bytes across short and long start codes',()=>{
@@ -169,6 +181,23 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert(reports>0);
   assert(peak<65536,`Overran a 64 KiB receiver at 20 Mbps (${peak} bytes)`);
   assert.equal((stamps[31]-stamps[1])>>>0,90000);
+  // Leave the initial picture's feedback cooldown, then simulate a lost
+  // picture. The next startup frame must contain a real H.264 IDR.
+  await sleep(650);
+  const recovered=new Promise(resolve=>{
+    function onframe(data,key){
+      if(!key) return;
+      cam.worker.off('frame',onframe);
+      resolve(data);
+    }
+    cam.worker.on('frame',onframe);
+  });
+  const pli=Buffer.from('81ce00020000000100000000','hex');
+  pli.writeUInt32BE(response.video.ssrc,8);
+  feedback.send(rtcp.encrypt(pli),response.video.port,'127.0.0.1');
+  const frame=await Promise.race([recovered,sleep(3000,undefined,{ref:false})]);
+  assert(frame,'No IDR after picture loss');
+  assert([...payloads(frame,1200)].some(({data})=>(data[0]&31)===28 && (data[1]&31)===5));
   stamps.length=0;
   const smaller=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
   await stream({sessionID,type:'reconfigure',video:{width:320,height:240,fps:15,max_bit_rate:250,rtcp_interval:.5}});
@@ -200,6 +229,22 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
     if(packet.header.marker && ++frames===31) receiver.emit('video');
   });
   await once(receiver,'video',{signal:AbortSignal.timeout(8000)});
+  // A second decoder joining mid-stream must get a full frame even when
+  // the first viewer is receiving progressive updates.
+  const late=createSocket('udp4');
+  t.after(()=>late.close());
+  late.bind(0,'127.0.0.1');
+  await once(late,'listening');
+  const joined=once(late,'enough',{signal:AbortSignal.timeout(8000)});
+  let arrivals=0;
+  late.on('message',packet=>{if(packet[1]===227 && ++arrivals===32) late.emit('enough');});
+  await promisify(cam.prepareStream.bind(cam))({sessionID:'late',addressVersion:'ipv4',targetAddress:'127.0.0.1',
+    audio:{port:9000,srtp_key:randomBytes(16),srtp_salt:randomBytes(14)},
+    video:{port:late.address().port,srtpCryptoSuite:0,srtp_key:randomBytes(16),srtp_salt:randomBytes(14)}});
+  await stream({sessionID:'late',type:'start',video:{width:1280,height:720,fps:30,profile:2,max_bit_rate:2000,pt:99,mtu:1200,rtcp_interval:.5}});
+  await joined;
+  assert(frames>50);
+  await stream({sessionID:'late',type:'stop'});
   await session.stop();
   assert.equal(cam.viewers.size,0);
   await call('/reset');

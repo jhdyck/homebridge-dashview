@@ -36,6 +36,28 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             image=scene.render(readings(),theme=scene.palette(night))
             self.assertEqual(hashlib.sha256(image.tobytes()).hexdigest(),expected)
 
+    def test_footer_controls(self):
+        for bar in (True,False):
+            for indicators in (True,False):
+                image=scene.render(readings(),seconds_bar=bar,swipe_indicators=indicators)
+                off=scene.render(readings(),seconds_bar=False,swipe_indicators=False)
+                for box,visible in [((104,1016,984,1021),bar),((432,1064,656,1072),indicators),
+                                    ((792,16,880,24),indicators),((250,850,830,990),False)]:
+                    self.assertEqual(image.crop(box).tobytes()!=off.crop(box).tobytes(),visible)
+
+    async def test_hidden_bar_and_progressive_refresh(self):
+        camera=video.CameraVideo(readings(),scene.DAY,seconds_bar=False,swipe_indicators=False)
+        with patch.object(scene,'seconds_mask',side_effect=AssertionError("Hidden bar was drawn")):
+            async with aclosing(video.animated(camera)) as stream:
+                async with asyncio.timeout(12):
+                    first=await anext(stream)
+                    self.assertGreater(len(first),100000)
+                    # Cross two former full-picture refresh boundaries.
+                    for _ in range(video.GOP*2+2):
+                        frame=await anext(stream)
+                        self.assertLess(len(frame),60000)
+        camera.folder.cleanup()
+
     def test_colour(self):
         self.assertNotEqual(icon('⏰',29).tobytes(),icon('🧠',29).tobytes())
         img=scene.render(readings('⏰ Morning call'))

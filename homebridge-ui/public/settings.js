@@ -22,7 +22,7 @@
   for(const details of document.querySelectorAll('#dv details')) details.ontoggle=()=>resize();
   const [existing]=await homebridge.getPluginConfig();
   const config={platform:'DashView',name:'DashView',theme:'auto',finish:'silver',accent:'#B42C2C',
-    location:'',homeview:'',dateName:false,agenda:'Agenda',groceries:'Groceries',syncPort:8789,...existing};
+    location:'',homeview:'',dateName:false,secondsBar:true,swipeIndicators:true,agenda:'Agenda',groceries:'Groceries',syncPort:8789,...existing};
   const save=()=>homebridge.updatePluginConfig([config]);
   const resize=()=>homebridge.fixScrollHeight();
   let host='HOMEBRIDGE-IP', available=false, busy=false;
@@ -40,8 +40,8 @@
     resize();
     address();
   }
-  for(const field of ['theme','finish','accent','location','homeview','dateName','agenda','groceries','syncPort']){
-    const prop=field==='dateName'?'checked':'value';
+  for(const field of ['theme','finish','accent','location','homeview','dateName','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
+    const prop=el(field).type==='checkbox'?'checked':'value';
     el(field)[prop]=config[field];
     el(field).oninput=()=>{
       config[field]=field==='syncPort'?Number(el(field).value):el(field)[prop];

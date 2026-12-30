@@ -48,6 +48,7 @@ class Dashboard:
         self.agenda = Widget(kind='agenda',name=config['agenda'],work=[WorkHours()])
         self.list = Widget(kind='groceries',name=config['groceries'])
         self.current = self.key = self.live = self.name = None
+        self.restart = False
         self.lock = asyncio.Lock()
 
     async def refresh(self):
@@ -71,7 +72,9 @@ class Dashboard:
             key = (readings,night)
             if key != self.key:
                 fade = bool(self.live and self.key and self.key[1]!=night)
-                self.current = await asyncio.to_thread(video.CameraVideo,readings,scene.palette(night),fade)
+                self.current = await asyncio.to_thread(video.CameraVideo,readings,scene.palette(night),fade,
+                    seconds_bar=self.config.get('secondsBar',True),
+                    swipe_indicators=self.config.get('swipeIndicators',True))
                 self.key = key
             return self.current
 
@@ -79,13 +82,16 @@ class Dashboard:
         try:
             while True:
                 camera = await self.refresh()
+                self.restart = False
                 async with aclosing(video.animated(camera)) as frames:
-                    n = 0
+                    first = True
                     async for packet in frames:
-                        if self.current is not camera:
+                        if self.current is not camera or self.restart:
                             break
-                        send(frame=encode(packet),keyframe=n%video.GOP==0)
-                        n += 1
+                        # Intra-refresh frames depend on earlier pictures. Only
+                        # a fresh encoder starts with an independently decodable IDR.
+                        send(frame=encode(packet),keyframe=first)
+                        first = False
         except Exception:
             send(streamError=True)
 
@@ -114,6 +120,8 @@ class Dashboard:
         if action=='live':
             if not self.live or self.live.done():
                 self.live = asyncio.create_task(self.stream())
+        elif action=='keyframe':
+            self.restart = True
         elif action=='stop':
             await self.stop()
         elif action=='sync':
@@ -149,7 +157,7 @@ async def main():
     try:
         while line := await asyncio.to_thread(sys.stdin.readline):
             msg = json.loads(line)
-            if msg['action'] in ('live','stop','sync','clear'):
+            if msg['action'] in ('live','keyframe','stop','sync','clear'):
                 await dashboard.respond(msg)
             else:
                 task = asyncio.create_task(dashboard.respond(msg))

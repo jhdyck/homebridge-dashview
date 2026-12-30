@@ -39,7 +39,7 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.0');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.1');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
@@ -104,6 +104,7 @@ export class DashView {
         root:this.root,...place,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
         finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',
         accent:/^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
+        secondsBar:c.secondsBar!==false,swipeIndicators:c.swipeIndicators!==false,
         agenda:title(c.agenda,'Agenda'),groceries:title(c.groceries,'Groceries'),dateName:c.dateName===true
       });
       this.camera.attach(worker);

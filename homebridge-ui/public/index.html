@@ -81,7 +81,11 @@
       <select id="cities" aria-label="Matching cities" hidden></select>
       <small id="cityHelp" aria-live="polite">Sets weather and time zone. Auto switches themes at sunrise and sunset.</small>
     </div>
-    <div class="split"><div class="line"><div class="date"><label for="dateName">Use today’s date as the camera name</label><span class="tag">Experimental</span></div><input type="checkbox" role="switch" class="switch" id="dateName"></div>
+    <div class="split duo">
+      <div class="line"><label for="secondsBar">Show seconds bar</label><input type="checkbox" role="switch" class="switch" id="secondsBar"></div>
+      <div class="line"><label for="swipeIndicators">Show swipe indicators</label><input type="checkbox" role="switch" class="switch" id="swipeIndicators"></div>
+    </div>
+    <div><div class="line"><div class="date"><label for="dateName">Use today’s date as the camera name</label><span class="tag">Experimental</span></div><input type="checkbox" role="switch" class="switch" id="dateName"></div>
       <small>Hides the centred date. Apple Home may keep a custom name or add a suffix during pairing.</small></div>
   </section>
   <section aria-labelledby="nowPlaying">
@@ -94,7 +98,7 @@
   </section>
   <section aria-labelledby="calendar">
     <div class="line"><h2 id="calendar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M8 3v4m8-4v4M3 10h18m-13 5 2.5 2.5L16 13"/></svg>Calendar &amp; Reminders</h2><span class="status" id="syncBadge">Waiting</span></div>
-    <div class="duo"><div><label for="agenda">Calendar heading</label><input id="agenda" maxlength="40" placeholder="Agenda"></div><div><label for="groceries">Reminders heading</label><input id="groceries" maxlength="40" placeholder="Groceries"></div></div>
+    <div class="duo"><div><label for="agenda">Calendar widget title</label><input id="agenda" maxlength="40" placeholder="Agenda"></div><div><label for="groceries">Reminders widget title</label><input id="groceries" maxlength="40" placeholder="Groceries"></div></div>
     <div class="split"><label for="address">Server address</label>
       <div class="entry"><input id="address" readonly><button id="copy">Copy</button></div>
       <small>Use this address and your sync key in <a href="https://github.com/jhdyck/homebridge-dashview#calendar--reminders" target="_blank" rel="noopener noreferrer">DashView Sync for Mac</a>. Select calendars, schedules and lists there.</small>

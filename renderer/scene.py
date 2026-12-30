@@ -338,10 +338,10 @@ def today_material(theme):
     return image
 
 
-def render(readings,scrolls=None,theme=DAY):
+def render(readings,scrolls=None,theme=DAY,*,seconds_bar=True,swipe_indicators=True):
     cached = theme.night in (0,1)
     image = today_material(theme).copy() if cached else Image.blend(backdrop(False),backdrop(True),theme.night)
-    footer(image,readings[0][1],theme)
+    footer(image,readings[0][1],theme,seconds_bar,swipe_indicators)
     today_weather(image,*readings[1],theme,paint_glass=not cached)
     for i in (2,3):
         list_card(image,TODAY[i],*readings[i],scrolls,theme,paint_glass=not cached)
@@ -471,12 +471,14 @@ def seconds_mask(timestamp):
     return Image.blend(mask,other,exact-length)
 
 
-def footer(image,date,theme=DAY):
-    for x,y,w,h,color in ((432,1064,224,8,WHITE),(792,16,88,8,theme.text)):
-        mask = rounded_mask(w,h,h//2).point(lambda v:round(v*.48))
-        image.paste(color,(x,y,x+w,y+h),mask)
-    x,y,w,h = SECONDS_BAR
-    ImageDraw.Draw(image).rounded_rectangle((x,y,x+w-1,y+h-1),h//2,theme.track)
+def footer(image,date,theme,seconds_bar,swipe_indicators):
+    if swipe_indicators:
+        for x,y,w,h,color in ((432,1064,224,8,WHITE),(792,16,88,8,theme.text)):
+            mask = rounded_mask(w,h,h//2).point(lambda v:round(v*.48))
+            image.paste(color,(x,y,x+w,y+h),mask)
+    if seconds_bar:
+        x,y,w,h = SECONDS_BAR
+        ImageDraw.Draw(image).rounded_rectangle((x,y,x+w-1,y+h-1),h//2,theme.track)
 
     if not date:
         return

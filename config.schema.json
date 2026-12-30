@@ -43,6 +43,16 @@
         "type": "string",
         "title": "Location"
       },
+      "secondsBar": {
+        "type": "boolean",
+        "default": true,
+        "title": "Show seconds bar"
+      },
+      "swipeIndicators": {
+        "type": "boolean",
+        "default": true,
+        "title": "Show swipe indicators"
+      },
       "dateName": {
         "type": "boolean",
         "default": false,
@@ -56,13 +66,13 @@
         "type": "string",
         "default": "Agenda",
         "maxLength": 40,
-        "title": "Calendar Heading"
+        "title": "Calendar widget title"
       },
       "groceries": {
         "type": "string",
         "default": "Groceries",
         "maxLength": 40,
-        "title": "Reminders Heading"
+        "title": "Reminders widget title"
       },
       "syncPort": {
         "type": "integer",

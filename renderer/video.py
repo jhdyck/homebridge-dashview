@@ -16,7 +16,9 @@ SCROLL_SPEED = 18
 # Advance horizontal titles by one pixel per output frame. Fractional crop
 # offsets would round to a repeating pattern of short and long steps.
 TITLE_SPEED, SCROLL_HOLD = FPS, 2
-GOP = 2*FPS
+# A four-second cycle keeps progressive refresh near the bandwidth of
+# the old two-second IDRs. Joining viewers request a fresh IDR directly.
+GOP = 4*FPS
 FADE_SECONDS = 2
 
 
@@ -33,9 +35,11 @@ def stamp_bars(image,bars,now,theme):
 
 
 class CameraVideo:
-    def __init__(self, readings, theme, fade=False):
+    def __init__(self, readings, theme, fade=False, *, seconds_bar=True, swipe_indicators=True):
         scrolls = []
-        base = scene.render(readings,scrolls,theme)
+        self.options = dict(seconds_bar=seconds_bar,swipe_indicators=swipe_indicators)
+        self.scroll_start = None
+        base = scene.render(readings,scrolls,theme,**self.options)
         self.theme = theme
         self.bars = []
         data = readings[4][1]
@@ -116,6 +120,8 @@ def camera_command(camera, scroll_time):
         # Swap only the neutral ink at mid-fade, preserving alpha,
         # accent red and the position of each moving element.
         ink = transition_ink(camera.theme)
+    if camera.scroll_start is None:
+        camera.scroll_start = scroll_time
     for i,(path,(x,y,w,h),distance) in enumerate(camera.strips):
         # Loop a single decoded strip and slide its viewport. No new
         # text rendering or file reads on individual animation frames.
@@ -126,7 +132,7 @@ def camera_command(camera, scroll_time):
         cycle = SCROLL_HOLD+distance/speed
         # Preserve grocery phase across encoder changes, including
         # the pause when the first item returns to the top.
-        phase = 0 if horizontal else scroll_time%cycle
+        phase = ((scroll_time-camera.scroll_start) if horizontal else scroll_time)%cycle
         offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{SCROLL_HOLD})*{speed}"
         if horizontal:
             crop = f"'{offset}':0"
@@ -166,12 +172,14 @@ def camera_command(camera, scroll_time):
     graph.append(f'[{last}][sweep]overlay={x}:{y}:shortest=1[seconds]')
     last = 'seconds'
     graph.append('[seconds]format=yuv420p[v]')
-    # Fixed quantization keeps the stationary texture out of the inter frames.
+    # The first frame is an IDR. Refresh columns progressively after that:
+    # a single full refresh can otherwise consume four or five frame periods
+    # on the paced HomeKit socket. Keep the same quantizer for text and grain.
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
             '-profile:v','high','-bf','0','-g',str(GOP),'-qp','13','-colorspace','bt709',
             '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
-            '-x264-params','aud=1:repeat-headers=1:ipratio=1:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
+            '-x264-params','aud=1:repeat-headers=1:intra-refresh=1:ref=1:ipratio=1:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
     return cmd+['-flush_packets','1','-f','h264','pipe:1']
 
 
@@ -183,7 +191,7 @@ def transition(camera,readings):
     mid = dict(night=.5,dial=scene.mix(old.dial,camera.theme.dial,.5))
     paths = []
     for i,theme in enumerate((old,old._replace(**mid),camera.theme._replace(**mid))):
-        image = scene.render(readings,[],theme)
+        image = scene.render(readings,[],theme,**camera.options)
         path = camera.source.with_name(f'transition-{i}.png')
         image.save(path,compress_level=1)
         paths.append(path)
@@ -197,8 +205,12 @@ async def animated(source):
     async def write_clock():
         loop = asyncio.get_running_loop()
         deadline = loop.time()
+        # The raw input also clocks FFmpeg. Reuse a transparent mask when
+        # the bar is hidden so the remaining animations still run at 30 fps.
+        _,_,w,h = scene.SECONDS_BAR
+        blank = None if source.options['seconds_bar'] else bytes(w*(h+1))
         while True:
-            proc.stdin.write(scene.seconds_mask(time.time()).tobytes())
+            proc.stdin.write(blank if blank is not None else scene.seconds_mask(time.time()).tobytes())
             await proc.stdin.drain()
             deadline = max(deadline+1/FPS,loop.time())
             await asyncio.sleep(deadline-loop.time())
