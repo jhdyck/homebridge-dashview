@@ -1,0 +1,76 @@
+{
+  "pluginAlias": "DashView",
+  "pluginType": "platform",
+  "singular": true,
+  "customUi": true,
+  "headerDisplay": "One dashboard camera for Apple Home and HomeView.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "default": "DashView",
+        "title": "Name"
+      },
+      "theme": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "light",
+          "dark"
+        ],
+        "default": "auto",
+        "title": "Dashboard Theme"
+      },
+      "finish": {
+        "type": "string",
+        "enum": [
+          "silver",
+          "starlight",
+          "rosePink",
+          "spaceGrey"
+        ],
+        "default": "silver",
+        "title": "HomeView Colour"
+      },
+      "accent": {
+        "type": "string",
+        "default": "#B42C2C",
+        "pattern": "^#[A-Fa-f0-9]{6}$",
+        "title": "Accent Colour"
+      },
+      "location": {
+        "type": "string",
+        "title": "Location"
+      },
+      "dateName": {
+        "type": "boolean",
+        "default": false,
+        "title": "Use date as camera name (experimental)"
+      },
+      "homeview": {
+        "type": "string",
+        "title": "HomeView IP Address"
+      },
+      "agenda": {
+        "type": "string",
+        "default": "Agenda",
+        "maxLength": 40,
+        "title": "Calendar Heading"
+      },
+      "groceries": {
+        "type": "string",
+        "default": "Groceries",
+        "maxLength": 40,
+        "title": "Reminders Heading"
+      },
+      "syncPort": {
+        "type": "integer",
+        "default": 8789,
+        "minimum": 1024,
+        "maximum": 65535,
+        "title": "Sync Port"
+      }
+    }
+  }
+}

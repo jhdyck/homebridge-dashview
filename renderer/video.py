@@ -1,0 +1,217 @@
+"""One paced, shared 1088-square video source. Rebuild only on content changes."""
+import asyncio
+import io
+import tempfile
+import time
+from contextlib import suppress
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageOps
+from imageio_ffmpeg import get_ffmpeg_exe
+import scene
+
+FPS = 30
+FFMPEG = get_ffmpeg_exe()
+SCROLL_SPEED = 18
+TITLE_SPEED, SCROLL_HOLD = 36, 2
+FADE_SECONDS = 2
+
+
+def elapsed(bar,now):
+    return max(0,bar['position']+(now-bar['at'] if bar['running'] else 0))
+
+
+def stamp_bars(image,bars,now,theme):
+    for bar in bars:
+        x,y,w,h = bar['rect']
+        length = min(w,round(w*elapsed(bar,now)/bar['duration']))
+        if length:
+            ImageDraw.Draw(image).rounded_rectangle((x,y,x+length-1,y+h-1),2,theme.accent)
+
+
+class CameraVideo:
+    def __init__(self, readings, theme, fade=False):
+        scrolls = []
+        base = scene.render(readings,scrolls,theme)
+        self.theme = theme
+        self.bars = []
+        data = readings[4][1]
+        if data and data.get('duration'):
+            self.bars.append(dict(rect=scene.progress_rect(scene.TODAY[4]),
+                                  **{k:data[k] for k in ('duration','position','at','running')}))
+        self.folder = tempfile.TemporaryDirectory(prefix='dashview-')
+        self.source = Path(self.folder.name)/'base.png'
+        base.save(self.source,compress_level=1)
+        self.still = base.copy()
+        self.strips = []
+        self.horizontal = set()
+        self.transition = None
+        for index,(rect,strip) in enumerate(scrolls):
+            scene.paste_rows(self.still,rect,strip)
+            path = self.source.with_name(f'rows-{index}.png')
+            strip.save(path,compress_level=2)
+            distance = strip.height-rect[3]
+            if strip.width>rect[2]:
+                self.horizontal.add(index)
+                distance = strip.width-rect[2]
+            self.strips.append((path,rect,distance))
+        if fade:
+            transition(self,readings)
+
+    def snapshot(self,w,h):
+        image = self.still.copy()
+        stamp_bars(image,self.bars,int(time.time()),self.theme)
+        if (w,h) != image.size:
+            image = ImageOps.pad(image,(w,h),method=Image.Resampling.LANCZOS,color='#111111')
+        buf = io.BytesIO()
+        image.save(buf,'JPEG',quality=97,subsampling=0)
+        return buf.getvalue()
+
+
+def transition_ink(theme):
+    # Apply the departing palette only to exact RGB matches in the clock
+    # and text tiles. Antialiasing is in their separate alpha channel.
+    old = scene.palette(1-theme.night)
+    filters = []
+    for i,channel in enumerate("rgb"):
+        def value(color):
+            return int(color[1+2*i:3+2*i],16)
+        expression = 'val'
+        for name in ('hand','text','detail'):
+            new,prior = value(getattr(theme,name)),value(getattr(old,name))
+            expression = f'if(eq(val,{new}),{prior},{expression})'
+        filters.append(f"{channel}='{expression}'")
+    return 'lutrgb='+':'.join(filters)+f":enable='lt(t,{FADE_SECONDS/2})',"
+
+
+def camera_command(camera, scroll_time):
+    rate = str(FPS)
+    cmd = [FFMPEG,'-nostdin','-v','error','-filter_complex_threads','2',
+           '-framerate',rate,'-i',str(camera.source)]
+    stamp = f'settb=1/{FPS},setpts=N'
+    graph = ['[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+             'loop=loop=-1:size=1:start=0,'+stamp+'[base]']
+    fading = camera.transition and time.monotonic()-camera.transition[0]<FADE_SECONDS
+    last = 'base'
+    ink = ''
+    if fading:
+        # The two halves meet at the same material brightness.
+        # Keep type legible by switching inks at that boundary.
+        half = FADE_SECONDS*FPS//2
+        for i,path in enumerate(camera.transition[1],1):
+            cmd += ['-framerate',rate,'-i',str(path)]
+            frames = half if i!=3 else half*2
+            fade = '' if i==2 else f',fade=t=out:s={frames-half}:n={half}:alpha=1'
+            graph.append(f'[{i}:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,'
+                         f'loop=loop={frames-1}:size=1:start=0,{stamp}{fade}[key{i}]')
+        for i in (3,2,1):
+            graph.append(f'[{last}][key{i}]overlay=eof_action=pass:repeatlast=0[phase{i}]')
+            last = f'phase{i}'
+        # Swap only the neutral ink at mid-fade, preserving alpha,
+        # accent red and the position of each moving element.
+        ink = transition_ink(camera.theme)
+    for i,(path,(x,y,w,h),distance) in enumerate(camera.strips):
+        # Loop a single decoded strip and slide its viewport. No new
+        # text rendering or file reads on individual animation frames.
+        cmd += ['-framerate',rate,'-i',str(path)]
+        stream = cmd.count("-i")-1
+        horizontal = i in camera.horizontal
+        speed = TITLE_SPEED if horizontal else SCROLL_SPEED
+        cycle = SCROLL_HOLD+distance/speed
+        # Preserve grocery phase across encoder changes, including
+        # the pause when the first item returns to the top.
+        phase = 0 if horizontal else scroll_time%cycle
+        offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{SCROLL_HOLD})*{speed}"
+        if horizontal:
+            crop = f"'{offset}':0"
+            edge = "min(1,(W-1-X)/14)"
+        else:
+            crop = f"0:'{offset}'"
+            edge = "min(1,min(Y,H-1-Y)/14)"
+        # Only move ink. Keep the frosted panel fixed behind the rows.
+        graph.append(f"[{stream}:v]format=rgba,loop=loop=-1:size=1:start=0,{stamp},"
+                     f"crop={w}:{h}:{crop}:exact=1,split=2[rgba{i}][color{i}]")
+        graph.append(f'[rgba{i}]alphaextract[view{i}]')
+        graph.append(f"nullsrc=s={w}x{h}:r={rate},format=gray,"
+                     f"geq=lum='255*{edge}',trim=end_frame=1,"
+                     f"loop=loop=-1:size=1:start=0,{stamp}[fade{i}]")
+        graph.append(f'[view{i}][fade{i}]blend=all_mode=multiply[mask{i}]')
+        graph.append(f'[color{i}]{ink}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[ink{i}]')
+        graph.append(f'[ink{i}][mask{i}]alphamerge[rows{i}]')
+        graph.append(f'[{last}][rows{i}]overlay={x}:{y}:shortest=1[page{i}]')
+        last = 'page'+str(i)
+    # Animate a small mask, leaving the rest of the frame cached.
+    for i,bar in enumerate(camera.bars):
+        x,y,w,h = bar['rect']
+        start = elapsed(bar,time.time())
+        progress = f"({start:.3f}+T*{int(bar['running'])})/{bar['duration']}"
+        graph.append(f"nullsrc=s={w}x{h+1}:r={rate},format=gray,"
+                     f"geq=lum='255*lt(X,W*{progress})*lt(Y,{h})'[fill{i}]")
+        graph.append(f"color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[red{i}]")
+        graph.append(f"[red{i}][fill{i}]alphamerge[bar{i}]")
+        graph.append(f"[{last}][bar{i}]overlay={x}:{y}:shortest=1[progress{i}]")
+        last = f"progress{i}"
+    x,y,w,h = scene.SECONDS_BAR
+    cmd += ['-f','rawvideo','-pixel_format','gray','-video_size',f'{w}x{h+1}',
+            '-framerate',rate,'-i','pipe:0']
+    stream = cmd.count('-i')-1
+    graph.append(f'color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[secondsColor]')
+    graph.append(f'[secondsColor][{stream}:v]alphamerge=shortest=1[sweep]')
+    graph.append(f'[{last}][sweep]overlay={x}:{y}:shortest=1[seconds]')
+    last = 'seconds'
+    graph.append('[seconds]format=yuv420p[v]')
+    cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
+            '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
+            '-profile:v','high','-bf','0','-g',rate,'-crf','13','-colorspace','bt709',
+            '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
+            '-x264-params','aud=1:repeat-headers=1:scenecut=0:rc-lookahead=0:force-cfr=1']
+    return cmd+['-flush_packets','1','-f','h264','pipe:1']
+
+
+def transition(camera,readings):
+    # Render the departing palette with the *new* data. Never reintroduce
+    # a removed event, a disconnected source or private data from earlier frames.
+    old = scene.palette(1-camera.theme.night)
+    # Omit moving layers from both bases so they never ghost or jump.
+    mid = dict(night=.5,dial=scene.mix(old.dial,camera.theme.dial,.5))
+    paths = []
+    for i,theme in enumerate((old,old._replace(**mid),camera.theme._replace(**mid))):
+        image = scene.render(readings,[],theme)
+        path = camera.source.with_name(f'transition-{i}.png')
+        image.save(path,compress_level=1)
+        paths.append(path)
+    camera.transition = (time.monotonic(),paths)
+
+
+async def animated(source):
+    proc = await asyncio.create_subprocess_exec(*camera_command(source,time.time()),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+
+    async def write_clock():
+        loop = asyncio.get_running_loop()
+        deadline = loop.time()
+        while True:
+            proc.stdin.write(scene.seconds_mask(time.time()).tobytes())
+            await proc.stdin.drain()
+            deadline = max(deadline+1/FPS,loop.time())
+            await asyncio.sleep(deadline-loop.time())
+
+    writer = asyncio.create_task(write_clock())
+    buf = bytearray()
+    try:
+        while chunk := await proc.stdout.read(65536):
+            buf.extend(chunk)
+            while (end := buf.find(bytes.fromhex('0000000109'),5)) != -1:
+                yield bytes(buf[:end])
+                del buf[:end]
+            if len(buf)>4*1024*1024:
+                raise RuntimeError('Missing H.264 boundaries')
+        raise RuntimeError('Live encoder stopped')
+    finally:
+        writer.cancel()
+        with suppress(asyncio.CancelledError,BrokenPipeError,ConnectionResetError):
+            await writer
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.kill()
+        await proc.communicate()

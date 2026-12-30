@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {once} from 'node:events';
+import {createSocket} from 'node:dgram';
+import {randomBytes} from 'node:crypto';
+import {promisify} from 'node:util';
+import {join,resolve} from 'node:path';
+import {fork} from 'node:child_process';
+import {mkdirSync} from 'node:fs';
+import {RtpPacket, SrtpSession, SrtcpSession, ProtectionProfileAes128CmHmacSha1_80} from 'werift-rtp';
+import {HomebridgeAPI} from '../node_modules/homebridge/dist/api.js';
+import register,{DashView} from '../dist/index.js';
+import {candidates,select} from '../dist/location.js';
+import {payloads} from '../dist/camera.js';
+
+test('city, region and country disambiguate names',()=>{
+  const rows=['Ontario','Quebec'].map(admin1=>({admin1,name:'Waterloo',country:'Canada',
+    country_code:'CA',latitude:43,longitude:-80,timezone:'America/Toronto'}));
+  assert.equal(select(candidates(rows,'Waterloo'),'Waterloo'),undefined);
+  const name='Waterloo, Ontario, Canada';
+  assert.equal(select(candidates(rows,name),name).zone,'America/Toronto');
+  assert.equal(candidates(rows,'Austin').length,0);
+});
+
+test('RTP packetization preserves all bytes across short and long start codes',()=>{
+  const nal=Buffer.concat([Buffer.from([0x65]),Buffer.alloc(10240,4)]);
+  const units=[...payloads(Buffer.concat([Buffer.from([0,0,0,1,9,10,0,0,0,1,103,21,0,0,1]),nal]),600)];
+  assert.deepEqual(units.shift().data,Buffer.from([103,21]));
+  assert.equal(units.filter(p=>p.marker).length,1);
+  assert(units.at(-1).marker);
+  assert(units.every(p=>p.data.length<=600));
+  assert.deepEqual(Buffer.concat(units.map(p=>p.data.subarray(2))),nal.subarray(1));
+});
+
+test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
+  {timeout:240000},async t=>{
+  const root=resolve('.local/hb');
+  mkdirSync(root,{recursive:true});
+  const api=new HomebridgeAPI();
+  api.user.setStoragePath(root);
+  const registered=once(api,'registerPlatform');
+  register(api);
+  assert((await registered).includes('DashView'));
+  const plugin=new DashView(console,{dateName:true,syncBind:'127.0.0.1',syncPort:48789},api);
+  t.after(()=>api.emit('shutdown'));
+  const published=once(api,'publishExternalAccessories');
+  api.emit('didFinishLaunching');
+  const [[accessory]]=await published;
+  assert.equal(accessory.category,api.hap.Categories.IP_CAMERA);
+  assert.match(accessory.displayName,/^\w+, \w+ \d+$/);
+  const uuid=accessory.UUID;
+  plugin.camera.worker.emit('name','Wednesday, December 30');
+  assert.equal(accessory.getService(api.hap.Service.AccessoryInformation)
+    .getCharacteristic(api.hap.Characteristic.Name).value,'Wednesday, December 30');
+  assert.equal(accessory.UUID,uuid);
+  const ui=fork(join('homebridge-ui','server.js'),[],{env:{...process.env,HOMEBRIDGE_STORAGE_PATH:root}});
+  t.after(()=>ui.kill());
+  await once(ui,'message');
+  const call=async path=>{
+    ui.send({action:'request',path,requestId:1});
+    const [msg]=await once(ui,'message');
+    assert(msg.payload.success);
+    return msg.payload.data;
+  };
+  assert.equal((await call('/info')).connected,true);
+  const {key}=await call('/key');
+  assert(key.length>=30);
+  const push=(secret,raw)=>fetch('http://127.0.0.1:48789/sync/apple',
+    {method:'POST',headers:{'X-DashView':'1',Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:raw});
+  const raw=JSON.stringify({events:[],groceries:['🥦 Broccoli','Oats','Rice','Milk','Tea','Limes','Bread','Pears']});
+  assert.equal((await push('wrong',raw)).status,401);
+  assert.equal((await push(key,'{}')).status,400);
+  assert.equal((await push(key,raw)).status,204);
+  const cam=plugin.camera;
+  const snapshot=await promisify(cam.handleSnapshotRequest.bind(cam))({width:480,height:270});
+  assert.equal(snapshot.readUInt16BE(0),0xffd8);
+  const sof=snapshot.indexOf(Buffer.from([255,192]));
+  assert.equal(snapshot.readUInt16BE(sof+5),270);
+  assert.equal(snapshot.readUInt16BE(sof+7),480);
+  const sock=createSocket('udp4');
+  sock.bind(0,'127.0.0.1');
+  await once(sock,'listening');
+  t.after(()=>sock.close());
+  const k=randomBytes(16),s=randomBytes(14);
+  const config={profile:ProtectionProfileAes128CmHmacSha1_80,keys:{localMasterKey:k,localMasterSalt:s,
+    remoteMasterKey:k,remoteMasterSalt:s}};
+  const rtp=new SrtpSession(config),rtcp=new SrtcpSession(config);
+  const sessionID='test';
+  const response=await promisify(cam.prepareStream.bind(cam))({sessionID,addressVersion:'ipv4',targetAddress:'127.0.0.1',
+    video:{port:sock.address().port,srtpCryptoSuite:0,srtp_key:k,srtp_salt:s}});
+  const stamps=[];
+  let reports=0;
+  sock.on('message',data=>{
+    assert(data.length<=1200);
+    if(data[1]===200){assert.equal(rtcp.decrypt(data)[1],200);reports++;return;}
+    const pkt=RtpPacket.deSerialize(rtp.decrypt(data));
+    assert.equal(pkt.header.ssrc,response.video.ssrc);
+    if(pkt.header.marker) stamps.push(pkt.header.timestamp);
+    if(stamps.length===32) sock.emit('enough');
+  });
+  const stream=promisify(cam.handleStreamRequest.bind(cam));
+  const enough=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
+  await stream({sessionID,type:'start',video:{width:1088,height:1088,fps:30,pt:99,mtu:1200,rtcp_interval:.5}});
+  await enough;
+  assert(reports>0);
+  assert.equal((stamps[31]-stamps[1])>>>0,90000);
+  stamps.length=0;
+  const smaller=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
+  await stream({sessionID,type:'reconfigure',video:{width:320,height:240,fps:15,max_bit_rate:250,rtcp_interval:.5}});
+  await smaller;
+  assert.equal((stamps[31]-stamps[16])>>>0,90000);
+  await stream({sessionID,type:'stop'});
+  assert.equal(cam.viewers.size,0);
+  await call('/reset');
+  assert.equal((await push(key,raw)).status,401);
+});

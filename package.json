@@ -1,0 +1,54 @@
+{
+  "name": "homebridge-dashview",
+  "displayName": "Homebridge DashView",
+  "version": "1.0.0",
+  "description": "A HomeView dashboard camera for Apple Home with weather, calendar, reminders and Now Playing.",
+  "type": "module",
+  "main": "dist/index.js",
+  "keywords": [
+    "homebridge-plugin",
+    "supports-hap",
+    "homeview",
+    "camera",
+    "dashboard",
+    "apple-home"
+  ],
+  "engines": {
+    "node": "^22.20.0 || ^24 || ^26",
+    "homebridge": "^2.0.0"
+  },
+  "author": "Justin Dyck",
+  "license": "MIT",
+  "homepage": "https://github.com/jhdyck/homebridge-dashview",
+  "bugs": {
+    "url": "https://github.com/jhdyck/homebridge-dashview/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jhdyck/homebridge-dashview.git"
+  },
+  "files": [
+    "dist",
+    "config.schema.json",
+    "homebridge-ui",
+    "renderer/*.py",
+    "renderer/*.txt",
+    "renderer/*.ttf"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.js",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@homebridge/plugin-ui-utils": "2.3.1",
+    "fflate": "0.8.4",
+    "werift-rtp": "0.8.9"
+  },
+  "devDependencies": {
+    "@homebridge/hap-nodejs": "2.4.0",
+    "@types/node": "24.19.5",
+    "homebridge": "2.6.0",
+    "typescript": "5.9.3"
+  }
+}

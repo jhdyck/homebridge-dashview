@@ -1,0 +1,140 @@
+import type {API, Logging, PlatformConfig, PlatformAccessory} from 'homebridge';
+import {join} from 'node:path';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {Camera, resolutions} from './camera.js';
+import {setup} from './setup.js';
+import {Worker} from './worker.js';
+import {Services} from './services.js';
+import {lookup,select,type Place} from './location.js';
+
+const plugin='homebridge-dashview';
+const platform='DashView';
+
+export default function register(api:API) {
+  api.registerPlatform(plugin,platform,DashView);
+}
+
+function title(value:unknown,fallback:string){
+  return typeof value==='string' && value.trim()? Array.from(value.trim()).slice(0,40).join(''):fallback;
+}
+
+export class DashView {
+  private camera:Camera;
+  private root:string;
+  private services?:Services;
+  private accessory:PlatformAccessory;
+  private abort=new AbortController();
+  private watchdog?:NodeJS.Timeout;
+  private retry?:NodeJS.Timeout;
+  private locationRetry?:NodeJS.Timeout;
+  private published=false;
+  private city:string;
+
+  constructor(private log:Logging, private config:PlatformConfig,private api:API) {
+    const hap=api.hap;
+    this.root=join(api.user.storagePath(),'dashview');
+    this.city=String(config.location||'').trim();
+    this.accessory=new api.platformAccessory('DashView',hap.uuid.generate(plugin+':camera'),hap.Categories.IP_CAMERA);
+    this.accessory.getService(hap.Service.AccessoryInformation)!
+      .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
+      .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
+      .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.0');
+    this.camera=new Camera(id=>controller.forceStopStreamingSession(id));
+    const controller=new hap.CameraController({
+      cameraStreamCount:2,delegate:this.camera,
+      streamingOptions:{
+        supportedCryptoSuites:[hap.SRTPCryptoSuites.AES_CM_128_HMAC_SHA1_80],
+        video:{codec:{profiles:[hap.H264Profile.HIGH],levels:[hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]},resolutions}
+      }
+    });
+    this.accessory.configureController(controller);
+    api.on('didFinishLaunching',()=>void this.start());
+    api.on('shutdown',()=>this.shutdown());
+  }
+
+  private rename(name:string) {
+    const {Service,Characteristic}=this.api.hap;
+    if(typeof this.accessory.updateDisplayName==='function') this.accessory.updateDisplayName(name);
+    else this.accessory.displayName=name;
+    this.accessory.getService(Service.AccessoryInformation)?.updateCharacteristic(Characteristic.Name,name);
+  }
+
+  private async location():Promise<Place|undefined>{
+    if(!this.city) return;
+    const cache=join(this.root,'location.json');
+    try {
+      const saved=JSON.parse(await readFile(cache,'utf8'));
+      if(saved.input===this.city) return saved.place;
+    } catch { /* first launch */ }
+    try {
+      const place=select(await lookup(this.city),this.city);
+      if(place){
+        await writeFile(cache,JSON.stringify({input:this.city,place}),{mode:0o600});
+        return place;
+      }
+    } catch { /* retry below */ }
+    this.log.warn('City not resolved. Check Location in DashView settings. Retrying in 5 minutes.');
+  }
+
+  private async resolveAgain(worker:Worker){
+    if(this.abort.signal.aborted || this.camera.worker!==worker) return;
+    const place=await this.location();
+    if(place) await worker.request('location',place).catch(()=>{});
+    else this.locationRetry=setTimeout(()=>void this.resolveAgain(worker),300000);
+  }
+
+  private async start(){
+    try{
+      await mkdir(this.root,{recursive:true,mode:0o700});
+      if(this.abort.signal.aborted) return;
+      const c=this.config;
+      const port=Number.isInteger(c.syncPort) && c.syncPort>=1024 && c.syncPort<=65535 ? c.syncPort:8789;
+      this.services??=new Services(this.root,port,()=>this.camera.worker,msg=>this.log.warn(msg),c.syncBind==='127.0.0.1'?'127.0.0.1':'0.0.0.0');
+      const [python,place]=await Promise.all([setup(this.root,msg=>this.log.info(msg),this.abort.signal),this.location()]);
+      if(this.abort.signal.aborted) return;
+      const worker=new Worker(python,{
+        root:this.root,...place,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
+        finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',
+        accent:/^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
+        agenda:title(c.agenda,'Agenda'),groceries:title(c.groceries,'Groceries'),dateName:c.dateName===true
+      });
+      this.camera.attach(worker);
+      this.watchdog=setTimeout(()=>worker.close(),60000);
+      worker.on('name',name=>this.rename(name));
+      worker.once('ready',()=>{
+        clearTimeout(this.watchdog);
+        if(this.abort.signal.aborted) return;
+        if(!this.published){
+          this.api.publishExternalAccessories(plugin,[this.accessory]);
+          this.published=true;
+          this.log.info('Camera ready. Add the nearby camera in Apple Home with your Homebridge pairing code.');
+        }
+        if(!place && this.city) void this.resolveAgain(worker);
+      });
+      worker.once('closed',()=>{
+        clearTimeout(this.watchdog);
+        clearTimeout(this.locationRetry);
+        if(!this.abort.signal.aborted){
+          this.log.error('Renderer stopped. Restarting in 10 seconds.');
+          this.retry=setTimeout(()=>void this.start(),10000);
+        }
+      });
+    } catch (e){
+      if(!this.abort.signal.aborted){
+        this.log.error('Setup failed: %s. Retrying in 2 minutes.',(e as Error).message.slice(0,600));
+        this.retry=setTimeout(()=>void this.start(),120000);
+      }
+    }
+  }
+
+  private shutdown(){
+    this.abort.abort();
+    clearTimeout(this.watchdog);
+    clearTimeout(this.retry);
+    clearTimeout(this.locationRetry);
+    this.services?.close();
+    this.camera.close();
+    this.camera.worker?.close();
+  }
+}

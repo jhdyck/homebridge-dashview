@@ -1,0 +1,49 @@
+# Homebridge DashView
+
+A single, silent dashboard camera for Apple Home and HomeView. Check the weather, see your next appointments, follow a shopping list and see what's playing from the Home Camera face.
+
+<img src="https://raw.githubusercontent.com/jhdyck/homebridge-dashview/main/docs/dashboard.jpg" alt="DashView in Silver with a light theme, example appointments and groceries" width="480">
+
+## Install
+
+1. In **Homebridge → Plugins**, search for **homebridge-dashview** and install it. Use Homebridge 2 with Node 22.20+, 24 or 26 on 64-bit macOS or glibc Linux (Intel/AMD or ARM). For Docker, use a compatible Linux image with persistent, executable Homebridge storage and working HomeKit networking.
+2. Open **DashView → Settings**. Enter your city, choose **Find city** and select the correct province or state and country. Save and restart Homebridge. Allow several minutes for the first start. The log will say **Camera ready**.
+3. In Apple Home, choose **Add Accessory → More Options**. Select the nearby DashView camera and enter the setup code shown for it in the Homebridge log. The camera pairs separately, even if Homebridge is already paired.
+4. Open the camera on your iPhone. On HomeView, choose the **Home Camera** face and select this camera. Reopen plugin settings for the optional integrations below.
+
+DashView manages its own camera, snapshots and encrypted video. No Camera FFmpeg plugin, separate dashboard server or camera hardware is required. The first launch downloads a checksum-verified copy of [uv](https://docs.astral.sh/uv/), Python 3.14 if needed, and pinned packages including Pillow, pyatv and the FFmpeg binary shipped by imageio-ffmpeg. Allow several hundred MB of storage and access to PyPI and GitHub. Later starts reuse the environment in the Homebridge storage directory under `dashview/`. Updates use Homebridge's plugin manager.
+
+## Appearance
+
+- **Dashboard Theme** offers Light, Dark and Auto. Auto uses local sunrise and sunset with a two-second transition. Choose **Silver**, **Starlight**, **Rose Pink** or **Space Grey** for the brushed metal background.
+- **Accent Colour** accepts a six-digit hex value. The default is `#B42C2C`.
+- **Location** sets the weather in Celsius, time zone, date and daylight calculations. An example is `Waterloo, Ontario, Canada`. Without a resolved location, the camera uses the host clock, Auto falls back to light and the weather card asks for a location.
+- **Use date as camera name** is experimental and off by default. When enabled, DashView hides the centred date and sends a name like “Tuesday, December 29” on startup and after local midnight. Apple Home can retain its original or manually assigned name, truncate it or add identifying characters. Turn the option off and restart to restore the centred date. A name already saved in Apple Home may need a manual edit. The camera identity stays the same.
+
+The native stream is 1088 × 1088 at 30 fps, with a seconds bar, scrolling lists and track information. Clients may request a smaller stream. Snapshots are stills. Apple Home controls snapshot caching, live viewing and native overlays. The first release has been tested with Homebridge's camera API and encrypted loopback video on Apple silicon. Physical HomeView playback and AirPlay pairing still need device testing.
+
+## Now Playing
+
+In plugin settings, enter HomeView's local IPv4 address, select **Request PIN**, then enter the four digits displayed on HomeView within two minutes and choose **Pair HomeView**. Save the address. Use **Disconnect** before changing receivers. Homebridge needs LAN access to that device. The integration is read-only and experimental. Artwork, timing and metadata depend on HomeView and the playback source.
+
+## Calendar & Reminders
+
+1. In **Calendar & Reminders**, edit the **Agenda** and **Groceries** headings if desired. Copy **Server Address** and choose **Show Sync Key**. Use the Homebridge host's LAN address if the suggested address belongs to a container or another network. If needed, expose TCP port 8789 to your LAN or change the sync port and restart.
+2. [Download Homebridge DashView Sync for Apple silicon](https://github.com/jhdyck/homebridge-dashview/raw/refs/heads/main/mac/Homebridge-DashView-Sync-1.0.0-Mac.zip) for macOS 14 or later. [SHA-256 checksum](https://github.com/jhdyck/homebridge-dashview/blob/main/mac/Homebridge-DashView-Sync-1.0.0-Mac.zip.sha256). This build is ad hoc signed and unnotarized. macOS may block it. To build from source with the Swift command line tools, run `sh scripts/build-sync.sh` in a checkout.
+3. Extract the app, move it to Applications and open it. Allow access to Calendars and Reminders. Paste the server address and key, choose a personal calendar, an optional work calendar and a reminders list, then **Save & Sync**. The menu bar app syncs every minute while the Mac is awake. It uses separate preferences from the original DashView Sync. The original app can also send to this plugin if reconfigured.
+
+Up to five appointments appear at once. Work events appear Monday to Thursday from 9 AM to 5 PM and Friday from 8 AM to 4 PM in the dashboard time zone. The seven-day feed contains up to 200 events and 200 incomplete reminders. Long lists scroll. Match the Mac and dashboard time zones for all-day events. The data is marked delayed after five minutes and hidden after six hours. A restart clears the feed until the next sync. **Reset Key & Clear Data** revokes the old key.
+
+## Privacy and troubleshooting
+
+The sync endpoint accepts authenticated writes at `/sync/apple` over **unencrypted HTTP**. Use a trusted LAN and never forward this port to the internet. Keep the sync key, HomeView pairing file and Homebridge backups private. Anyone who can view the camera can see the displayed information. Rendered frames may be held in temporary files and cached by clients. The plugin supplies no web dashboard or public image URL.
+
+City searches and forecast coordinates go to [Open-Meteo](https://open-meteo.com/). Weather readings are rounded and formatted under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Artwork may come from the receiver or Apple's artwork servers. No Apple ID is needed.
+
+If the camera does not appear, check the Homebridge log for setup or port errors. Ensure that HomeKit discovery and UDP traffic work on your LAN. When moving from the original DashView, keep the old setup until the new camera works. Pairing and sync credentials are independent.
+
+## Development
+
+Run `npm ci` and `npm test` with a supported Node version. Tests use a private Homebridge storage folder in `.local/hb` and loopback networking. Run `python3 test/renderer_test.py` with the packages in `renderer/requirements.txt` installed. The reference tests compare light and dark frames with the original DashView 1.16.0 renderer. Text shaping may vary by host, particularly with optional FriBidi support. The tests include both reference variants.
+
+MIT licensed. [Inter](https://github.com/rsms/inter) and [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) are distributed under the SIL Open Font License. See the included font licenses. HomeView integration builds on [pyatv](https://github.com/postlund/pyatv) and [HomeView integration notes](https://github.com/FredLiuuuu/ha-apple-homeview).
