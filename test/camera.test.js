@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {once} from 'node:events';
+import {EventEmitter,once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createSocket} from 'node:dgram';
 import {randomBytes} from 'node:crypto';
@@ -9,6 +9,9 @@ import {join,resolve} from 'node:path';
 import {fork} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {RtpPacket, SrtpSession, SrtcpSession, ProtectionProfileAes128CmHmacSha1_80} from 'werift-rtp';
+import {encode,decode,decodeWithLists,writeUInt16 as u16,writeUInt32 as u32,writeFloat32LE as float}
+  from '../node_modules/@homebridge/hap-nodejs/dist/lib/util/tlv.js';
+import {REQUIRED_VIDEO_RESOLUTIONS} from '../node_modules/@homebridge/hap-nodejs/dist/lib/camera/videoCodecConfiguration.js';
 import {HomebridgeAPI} from '../node_modules/homebridge/dist/api.js';
 import register,{DashView} from '../dist/index.js';
 import {candidates,select} from '../dist/location.js';
@@ -32,6 +35,47 @@ test('RTP packetization preserves all bytes across short and long start codes',(
   assert(units.every(p=>p.data.length<=600));
   assert.deepEqual(Buffer.concat(units.map(p=>p.data.subarray(2))),nal.subarray(1));
 });
+
+// Drive the actual HAP characteristics, including the capability selection that
+// happens before the camera delegate gets a request. All keys are ephemeral.
+async function openHomeKitStream(accessory,hap,sock,key,salt) {
+  const service=accessory.getService(hap.Service.CameraRTPStreamManagement);
+  const char=name=>service.getCharacteristic(hap.Characteristic[name]);
+  const video=decode(Buffer.from(char('SupportedVideoStreamConfiguration').value,'base64'))[1];
+  assert(video.length<=255);
+  const formats=decodeWithLists(video)[3].map(entry=>{
+    const size=decode(entry);
+    return [size[1].readUInt16LE(),size[2].readUInt16LE(),size[3][0]];
+  });
+  for(const [w,h] of REQUIRED_VIDEO_RESOLUTIONS)
+    assert(formats.some(([x,y,f])=>x===w && y===h && f===30),`missing ${w}x${h} at 30 fps`);
+  const codec=decode(decode(video)[2]);
+  assert.deepEqual([...codec[1]],[0,1,2]);
+  assert.deepEqual([...codec[2]],[0,1,2]);
+  const audio=decode(decode(Buffer.from(char('SupportedAudioStreamConfiguration').value,'base64'))[1]);
+  assert.equal(audio[1][0],2); // AAC-ELD
+  assert.equal(decode(audio[2])[3][0],1); // 16 kHz
+  const peer=Object.assign(new EventEmitter(),{isAlive:()=>true,localAddress:'127.0.0.1',getLocalAddress:()=>'127.0.0.1'});
+  const session=randomBytes(16);
+  const address=encode(1,0,2,peer.localAddress,3,u16(sock.address().port),4,u16(9000));
+  const setup=char('SetupEndpoints');
+  await setup.handleSetRequest(encode(1,session,3,address,4,encode(1,0,2,key,3,salt),
+    5,encode(1,0,2,randomBytes(16),3,randomBytes(14))).toString('base64'),peer);
+  const response=decode(Buffer.from(await setup.handleGetRequest(peer),'base64'));
+  assert.equal(response[2][0],0);
+  assert.deepEqual(response[1],session);
+  const ports=decode(response[3]);
+  assert.notEqual(ports[3].readUInt16LE(),ports[4].readUInt16LE());
+  const selected=char('SelectedRTPStreamConfiguration');
+  const control=cmd=>encode(1,session,2,cmd);
+  const params=encode(1,0,2,encode(1,1,2,1,3,0),3,encode(1,u16(1280),2,u16(720),3,30),
+    4,encode(1,99,2,u32(1234),3,u16(2000),4,float(.5),5,u16(1200)));
+  const sound=encode(1,2,2,encode(1,1,2,0,3,1,4,20),
+    3,encode(1,110,2,u32(4321),3,u16(24),4,float(.5),6,13),4,0);
+  await selected.handleSetRequest(encode(1,control(1),2,params,3,sound).toString('base64'),peer);
+  return {ssrc:response[6].readUInt32LE(),stop:()=>selected.handleSetRequest(
+    encode(1,control(0)).toString('base64'),peer)};
+}
 
 test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   {timeout:240000},async t=>{
@@ -88,6 +132,7 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const rtp=new SrtpSession(config),rtcp=new SrtcpSession(config);
   const sessionID='test';
   const response=await promisify(cam.prepareStream.bind(cam))({sessionID,addressVersion:'ipv4',targetAddress:'127.0.0.1',
+    audio:{port:9000,srtpCryptoSuite:0,srtp_key:randomBytes(16),srtp_salt:randomBytes(14)},
     video:{port:sock.address().port,srtpCryptoSuite:0,srtp_key:k,srtp_salt:s}});
   // Some controllers use a separate source port for their receiver reports.
   const feedback=createSocket('udp4');
@@ -133,6 +178,24 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   await sleep(50);
   assert.equal(viewer.pacing,undefined);
   assert.equal(viewer.queuedBytes,0);
+  assert.equal(cam.viewers.size,0);
+  const receiver=createSocket('udp4');
+  t.after(()=>receiver.close());
+  receiver.bind(0,'127.0.0.1');
+  await once(receiver,'listening');
+  const videoKey=randomBytes(16),salt=randomBytes(14);
+  const decryptor=new SrtpSession({...config,keys:{localMasterKey:videoKey,localMasterSalt:salt,
+    remoteMasterKey:videoKey,remoteMasterSalt:salt}});
+  const session=await openHomeKitStream(accessory,api.hap,receiver,videoKey,salt);
+  let frames=0;
+  receiver.on('message',data=>{
+    if(data[1]===200) return;
+    const packet=RtpPacket.deSerialize(decryptor.decrypt(data));
+    assert.equal(packet.header.ssrc,session.ssrc);
+    if(packet.header.marker && ++frames===31) receiver.emit('video');
+  });
+  await once(receiver,'video',{signal:AbortSignal.timeout(8000)});
+  await session.stop();
   assert.equal(cam.viewers.size,0);
   await call('/reset');
   assert.equal((await push(key,raw)).status,401);

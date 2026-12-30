@@ -20,7 +20,7 @@ DashView manages its own camera, snapshots and encrypted video. No Camera FFmpeg
 - **Location** sets the weather in Celsius, time zone, date and daylight calculations. An example is `Waterloo, Ontario, Canada`. Without a resolved location, the camera uses the host clock, Auto falls back to light and the weather card asks for a location.
 - **Use date as camera name** is experimental and off by default. When enabled, DashView hides the centred date and sends a name like “Tuesday, December 29” on startup and after local midnight. Apple Home can retain its original or manually assigned name, truncate it or add identifying characters. Turn the option off and restart to restore the centred date. A name already saved in Apple Home may need a manual edit. The camera identity stays the same.
 
-The native stream is 1088 × 1088 at 30 fps, with a seconds bar, scrolling lists and track information. Clients may request a smaller stream. Snapshots are stills. Apple Home controls snapshot caching, live viewing and native overlays. The first release has been tested with Homebridge's camera API and encrypted loopback video on Apple silicon. Physical HomeView playback and AirPlay pairing still need device testing.
+The native stream is 1088 × 1088 at 30 fps, with a seconds bar, scrolling lists and track information. HomeKit negotiates standard camera sizes. For HD requests at 30 fps, DashView passes through the native square video to fill HomeView, as in direct-copy mode. Clients that expect exact HD dimensions may display it differently. Smaller streams can be scaled. HomeKit may show a microphone control because the camera negotiates an audio endpoint for compatibility. DashView never captures or sends sound. Snapshots are stills. Apple Home controls snapshot caching, live viewing and native overlays. Local tests cover HomeKit stream setup and encrypted video on Apple silicon. Confirm playback on your own devices.
 
 ## Now Playing
 
@@ -43,7 +43,7 @@ City searches and forecast coordinates go to [Open-Meteo](https://open-meteo.com
 If the camera does not appear, check the Homebridge log for setup or port errors. Ensure that HomeKit discovery and UDP traffic work on your LAN. When moving from the original DashView, keep the old setup until the new camera works. Pairing and sync credentials are independent.
 
 - **Sync rejected** – Check the entire Server Address in Homebridge DashView Sync. The plugin defaults to port `8789`. The original DashView server normally uses `8788` on the same host. Copy the address from the plugin, then choose **Save & Sync** and check the last sync time.
-- **No Response** – Open the camera in Apple Home and check Homebridge logs for **[DashView] Camera start** and **Camera stopped**. The entries show the requested format, frame count and whether the controller sent feedback. Messages from **[Camera-ffmpeg]** refer to a separate camera. Include only the relevant DashView lines in a report and omit pairing codes, sync keys and personal data.
+- **No Response** – Open the camera in Apple Home and check Homebridge logs for **[DashView] Camera setup requested**, **Camera start**, **Camera sending first video frame** and **Camera received controller feedback**. The entries show the requested format, frame count and whether the controller sent feedback. Messages from **[Camera-ffmpeg]** refer to a separate camera. Include only the relevant DashView lines in a report and omit pairing codes, sync keys and personal data.
 
 ## Development
 

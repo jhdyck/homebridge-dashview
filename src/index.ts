@@ -39,13 +39,20 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.1');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.2');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
       streamingOptions:{
         supportedCryptoSuites:[hap.SRTPCryptoSuites.AES_CM_128_HMAC_SHA1_80],
-        video:{codec:{profiles:[hap.H264Profile.HIGH,hap.H264Profile.MAIN,hap.H264Profile.BASELINE],levels:[hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]},resolutions}
+        video:{codec:{
+          profiles:[hap.H264Profile.BASELINE,hap.H264Profile.MAIN,hap.H264Profile.HIGH],
+          levels:[hap.H264Level.LEVEL3_1,hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]
+        },resolutions},
+        // Negotiate the same silent camera as the original direct-copy setup.
+        audio:{twoWayAudio:false,codecs:[{
+          type:hap.AudioStreamingCodecType.AAC_ELD,samplerate:hap.AudioStreamingSamplerate.KHZ_16
+        }]}
       }
     });
     this.accessory.configureController(controller);

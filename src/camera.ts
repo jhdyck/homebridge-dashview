@@ -8,7 +8,15 @@ import {SrtpSession, SrtcpSession, RtpHeader, RtcpSrPacket, RtcpSenderInfo,
   ProtectionProfileAes128CmHmacSha1_80} from 'werift-rtp';
 import type {Worker} from './worker.js';
 
-export const resolutions:Resolution[] = [[1088,1088,30],[544,544,30],[320,240,15]];
+// HomeKit chooses a conventional format before asking the delegate to start.
+// Keep the whole list in the first 255-byte video codec configuration.
+export const resolutions:Resolution[] = [
+  [320,180,30],[320,240,15],[320,240,30],[480,270,30],[480,360,30],
+  [640,360,30],[640,480,30],[1024,768,30],[1280,720,30],[1280,960,30],
+  [1920,1080,30],[1600,1200,30]
+];
+// Accept cached formats from 1.0.0 and 1.0.1 as well.
+const accepted:Resolution[]=[...resolutions,[1088,1088,30],[544,544,30]];
 const delimiter = Buffer.from([0,0,1]);
 const aud = Buffer.from([0,0,0,1,9]);
 
@@ -36,6 +44,8 @@ export function* payloads(frame:Buffer,limit:number) {
 class Viewer {
   readonly ssrc = randomInt(1,0x1000000);
   readonly socket;
+  readonly audioSocket;
+  readonly audioSsrc=randomInt(1,0x1000000);
   private rtp:SrtpSession;
   private rtcp:SrtcpSession;
   private seq = randomInt(0x8000);
@@ -54,8 +64,11 @@ class Viewer {
   private feedback=false;
   video?:VideoInfo;
 
-  constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void) {
-    this.socket = createSocket(request.addressVersion==='ipv6'?'udp6':'udp4');
+  constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void, private info:(message:string)=>void) {
+    const type=request.addressVersion==='ipv6'?'udp6':'udp4';
+    this.socket=createSocket(type);
+    // Reserve a distinct local return port for HomeKit. No audio is captured or sent.
+    this.audioSocket=createSocket(type);
     const {srtp_key:key,srtp_salt:salt} = request.video;
     const config = {profile:ProtectionProfileAes128CmHmacSha1_80,keys:{
       localMasterKey:key,localMasterSalt:salt,remoteMasterKey:key,remoteMasterSalt:salt}};
@@ -69,6 +82,7 @@ class Viewer {
       try {
         if(new SocketAddress({family,address:remote.address}).address!==peer) return;
         this.rtcp.decrypt(packet);
+        if(!this.feedback) this.info('Camera received controller feedback.');
         this.feedback=true;
         this.arm();
       } catch { /* Ignore unrelated UDP traffic. */ }
@@ -83,7 +97,7 @@ class Viewer {
 
   configure(video:VideoInfo,ffmpeg:string) {
     const {width:w,height:h,fps} = video;
-    if (!Number.isInteger(fps) || fps<1 || !resolutions.some(([x,y,f])=>x===w && y===h && fps<=f))
+    if (!Number.isInteger(fps) || fps<1 || !accepted.some(([x,y,f])=>x===w && y===h && fps<=f))
       throw Error('Unsupported video size');
     const prior=this.video;
     this.video=video;
@@ -95,8 +109,9 @@ class Viewer {
     this.waiting=true;
     this.scaling?.kill('SIGKILL');
     this.scaling=undefined;
-    if (w===1088 && fps===30 && (video.profile??2)===2) return;
-    // The native 30 fps High profile stream never gets a second lossy encode.
+    // Like the original direct-copy camera, keep the native square picture
+    // for HD sessions. Padding an HD feed would shrink it on HomeView.
+    if (w>=1024 && fps===30) return;
     const proc=this.scaling=spawn(ffmpeg,['-loglevel','error','-probesize','32','-analyzeduration','0',
       '-threads','1','-r','30','-f','h264','-i','pipe:0','-an','-vf',
       `fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`,
@@ -183,6 +198,7 @@ class Viewer {
         this.reportAt=now+Math.max(500,v.rtcp_interval*1000);
       }
       this.timestamp=(this.timestamp+Math.round(90000/v.fps))>>>0;
+      if(!this.frames) this.info('Camera sending first video frame.');
       this.frames++;
       if(this.queuedBytes>512*1024) return this.fail('video send queue stalled');
       if(!this.pacing) this.drain();
@@ -196,6 +212,7 @@ class Viewer {
     this.scaling?.kill('SIGKILL');
     this.scaling=undefined;
     this.socket.close();
+    this.audioSocket.close();
   }
 }
 
@@ -224,8 +241,11 @@ export class Camera implements CameraStreamingDelegate {
     const id=req.sessionID;
     const {srtp_key,srtp_salt,srtpCryptoSuite,port}=req.video;
     if(!this.worker?.ffmpeg || !isIP(req.targetAddress) || !port || srtpCryptoSuite!==0 ||
-      srtp_key.length!==16 || srtp_salt.length!==14 || this.viewers.has(id))
+      srtp_key.length!==16 || srtp_salt.length!==14 || this.viewers.has(id)){
+      this.log.warn('Camera setup rejected. Check renderer readiness and the requested transport.');
       return cb(Error('Camera not ready or invalid stream parameters'));
+    }
+    this.log.info(`Camera setup requested (${req.addressVersion}).`);
     let prepared=false;
     const fail=(reason:string)=>{
       if(this.viewers.get(id)!==viewer) return;
@@ -233,14 +253,23 @@ export class Camera implements CameraStreamingDelegate {
       this.stop(id);
       if(prepared) this.forceStop(id); else cb(Error('Could not open camera transport'));
     };
-    const viewer=new Viewer(req,fail);
+    const viewer=new Viewer(req,fail,message=>this.log.info(message));
     this.viewers.set(id,viewer);
-    viewer.socket.on('error',err=>fail((err as NodeJS.ErrnoException).code||'UDP error'));
-    viewer.socket.bind(0,()=>{
-      if(this.viewers.get(id)!==viewer) return;
+    let listening=0;
+    const ready=()=>{
+      if(this.viewers.get(id)!==viewer || ++listening!==2) return;
       prepared=true;
-      cb(undefined,{video:{port:viewer.socket.address().port,ssrc:viewer.ssrc,srtp_key,srtp_salt}});
-    });
+      this.log.info('Camera endpoints ready. Waiting for HomeKit to select video.');
+      cb(undefined,{
+        video:{port:viewer.socket.address().port,ssrc:viewer.ssrc,srtp_key,srtp_salt},
+        audio:{port:viewer.audioSocket.address().port,ssrc:viewer.audioSsrc,
+          srtp_key:req.audio.srtp_key,srtp_salt:req.audio.srtp_salt}
+      });
+    };
+    for(const socket of [viewer.socket,viewer.audioSocket]){
+      socket.on('error',err=>fail((err as NodeJS.ErrnoException).code||'UDP error'));
+      socket.bind(0,ready);
+    }
   }
 
   handleStreamRequest(req:StreamingRequest,cb:StreamRequestCallback){
@@ -249,7 +278,7 @@ export class Camera implements CameraStreamingDelegate {
     const viewer=this.viewers.get(id);
     if(!viewer || !this.worker) return cb(Error('Unknown camera session'));
     const {width,height,fps,max_bit_rate}=req.video;
-    const format=`${width}x${height} at ${fps} fps, requested ${max_bit_rate} kbps`;
+    const format=`requested ${width}x${height} at ${fps} fps, ${max_bit_rate} kbps`;
     try {
       viewer.configure({...viewer.video!,...req.video},this.worker.ffmpeg);
       this.log.info(`Camera ${req.type} (${format}).`);
@@ -271,6 +300,7 @@ export class Camera implements CameraStreamingDelegate {
   private stop(id:string){
     const viewer=this.viewers.get(id);
     if(viewer?.video) this.log.info(`Camera stopped (${viewer.stats}).`);
+    else if(viewer) this.log.info('Camera session ended before video selection.');
     viewer?.close();
     this.viewers.delete(id);
     if(this.live && !Array.from(this.viewers.values()).some(v=>v.video)){
