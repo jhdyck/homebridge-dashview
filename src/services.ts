@@ -23,15 +23,29 @@ export class Services {
   private received=0;
   private connected=false;
 
-  constructor(root:string,port:number,private worker:()=>Worker|undefined,log:(msg:string)=>void,bind='0.0.0.0'){
+  constructor(root:string,port:number,private worker:()=>Worker|undefined,log:(msg:string)=>void,bind='0.0.0.0',
+    diagnostic?:(message:string)=>void){
     this.keyPath=join(root,'sync.key');
     this.key=existsSync(this.keyPath)?readFileSync(this.keyPath,'utf8'):this.rotate();
 
     const upgraded=join(root,'sync-v2');
     let secure=existsSync(upgraded);
     const challenges=new Map<string,number>();
+    const lastStatus=new Map<number,number>();
+    // Suppress repeated failures and never print an address, payload or key.
+    const outcome:Record<number,string>={200:'encrypted update received',204:'legacy update received',
+      400:'invalid update',401:'check the sync key or retry the challenge',426:'update DashView Sync',
+      429:'too many challenges',503:'renderer unavailable'};
     // The Mac can only submit snapshots. All management stays on a local socket.
     this.sync=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
+      res.once('finish',()=>{
+        const code=res.statusCode;
+        if(!diagnostic || !outcome[code] || (code===200 && req.url==='/sync/v2/challenge')) return;
+        const now=performance.now();
+        if(now-(lastStatus.get(code)??-Infinity)<30000) return;
+        lastStatus.set(code,now);
+        diagnostic(`Sync HTTP ${code} (${outcome[code]}).`);
+      });
       const reply=(n:number)=>{res.writeHead(n,{'Cache-Control':'no-store'});res.end();};
       if(req.method!=='POST') return reply(404);
       if(req.url==='/sync/v2/challenge'){
@@ -96,7 +110,7 @@ export class Services {
     });
     this.sync.maxConnections=8;
     this.sync.on('error',()=>log('Cannot listen on port '+port+'. Check the Calendar & Reminders port.'));
-    this.sync.listen(port,bind,()=>{this.connected=true;});
+    this.sync.listen(port,bind,()=>{this.connected=true;diagnostic?.('Sync listener ready.');});
 
     const socket=join(root,'settings.sock');
     if(existsSync(socket)) unlinkSync(socket);

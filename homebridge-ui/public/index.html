@@ -33,7 +33,10 @@
 #dv small,#dv footer{display:block;font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:5px}
 #dv .colour{background:var(--fill);border:1px solid var(--edge);border-radius:9px;gap:0}
 #dv .colour input{border:0;background:none;height:36px;font-family:ui-monospace,monospace}
-#dv #swatch{flex:0 0 43px;padding:4px 0 4px 7px;cursor:pointer}
+#dv #swatch{flex:0 0 40px;width:40px;padding:6px 4px;cursor:pointer}
+#dv #swatch::-webkit-color-swatch-wrapper{padding:0}
+#dv #swatch::-moz-color-swatch{border:0;border-radius:5px}
+#dv #accent{padding-left:6px}
 #dv #swatch::-webkit-color-swatch{border:0;border-radius:5px}
 #dv .split{border-top:1px solid var(--edge);padding-top:14px}
 #dv .switch{position:relative;appearance:none;width:39px;height:23px;flex-shrink:0;border:0;border-radius:14px;padding:0;background:#8b8b93;cursor:pointer}
@@ -85,8 +88,8 @@
       <div class="line"><label for="secondsBar">Show seconds bar</label><input type="checkbox" role="switch" class="switch" id="secondsBar"></div>
       <div class="line"><label for="swipeIndicators">Show swipe indicators</label><input type="checkbox" role="switch" class="switch" id="swipeIndicators"></div>
     </div>
-    <div><div class="line"><div class="date"><label for="dateName">Use today’s date as the camera name</label><span class="tag">Experimental</span></div><input type="checkbox" role="switch" class="switch" id="dateName"></div>
-      <small>Hides the centred date. Apple Home may keep a custom name or add a suffix during pairing.</small></div>
+    <div class="split"><div class="line"><div class="date"><label for="dateName">Use today’s date as the camera name</label><span class="tag">Experimental</span></div><input type="checkbox" role="switch" class="switch" id="dateName"></div>
+      <small>Sends the date at local midnight and hides the centred date. Apple Home can keep a saved name. If the name stops updating, switch this off to show the date on the dashboard.</small></div>
   </section>
   <section aria-labelledby="nowPlaying">
     <div class="line"><h2 id="nowPlaying"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Now Playing</h2><span class="status" id="pairState"></span></div>
@@ -112,6 +115,11 @@
       <div class="actions"><button id="reset" class="danger">Reset key &amp; clear data</button></div>
       <small>Disconnects existing sync clients and removes calendar and reminder data from DashView.</small>
     </details>
+  </section>
+  <section aria-labelledby="support">
+    <h2 id="support"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Diagnostics</h2>
+    <div><div class="line"><label for="diagnostics">Show diagnostic logs</label><input type="checkbox" role="switch" class="switch" id="diagnostics" aria-describedby="logHelp"></div>
+      <small id="logHelp">Adds video timing, snapshot, camera name and sync status to the Homebridge log. Excludes widget contents, addresses and keys. Turn off after troubleshooting.</small></div>
   </section>
   <footer>Save and restart DashView to apply changes. Weather and location by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.</footer>
 </div>

@@ -80,6 +80,11 @@
         "minimum": 1024,
         "maximum": 65535,
         "title": "Sync Port"
+      },
+      "diagnostics": {
+        "type": "boolean",
+        "default": false,
+        "title": "Show diagnostic logs"
       }
     }
   }

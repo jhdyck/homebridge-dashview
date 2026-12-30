@@ -33,14 +33,15 @@ export class DashView {
   constructor(private log:Logging, private config:PlatformConfig,private api:API) {
     const hap=api.hap;
     this.root=join(api.user.storagePath(),'dashview');
-    this.city=String(config.location||'').trim();
+    this.config=config??{} as PlatformConfig;
+    this.city=typeof this.config.location==='string'?this.config.location.trim():'';
     this.accessory=new api.platformAccessory('DashView',hap.uuid.generate(plugin+':camera'),hap.Categories.IP_CAMERA);
     this.accessory.getService(hap.Service.AccessoryInformation)!
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.1');
-    this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log);
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.2');
+    this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log,this.config.diagnostics===true);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
       streamingOptions:{
@@ -60,11 +61,21 @@ export class DashView {
     api.on('shutdown',()=>this.shutdown());
   }
 
+  private diagnostic(message:string) {
+    if(this.config.diagnostics===true) this.log.info(message);
+  }
+
   private rename(name:string) {
+    if(this.config.dateName!==true || !name || this.abort.signal.aborted) return;
     const {Service,Characteristic}=this.api.hap;
     if(typeof this.accessory.updateDisplayName==='function') this.accessory.updateDisplayName(name);
     else this.accessory.displayName=name;
-    this.accessory.getService(Service.AccessoryInformation)?.updateCharacteristic(Characteristic.Name,name);
+    const info=this.accessory.getService(Service.AccessoryInformation)!;
+    info.updateCharacteristic(Characteristic.Name,name);
+    // Name is read-only. ConfiguredName also supports event notifications.
+    // The Home database can still retain its own controller-assigned alias.
+    info.getCharacteristic(Characteristic.ConfiguredName).updateValue(name);
+    this.diagnostic('Date applied to camera Name and Configured Name. Apple Home can retain a saved label.');
   }
 
   private async location():Promise<Place|undefined>{
@@ -72,21 +83,26 @@ export class DashView {
     const cache=join(this.root,'location.json');
     try {
       const saved=JSON.parse(await readFile(cache,'utf8'));
-      if(saved.input===this.city) return saved.place;
+      if(saved.input===this.city && typeof saved.place?.zone==='string' &&
+         Number.isFinite(saved.place.lat) && Number.isFinite(saved.place.lon)){
+        new Intl.DateTimeFormat('en',{timeZone:saved.place.zone});
+        return saved.place;
+      }
     } catch { /* first launch */ }
     try {
-      const place=select(await lookup(this.city),this.city);
+      const place=select(await lookup(this.city,this.abort.signal),this.city);
       if(place){
         await writeFile(cache,JSON.stringify({input:this.city,place}),{mode:0o600});
         return place;
       }
     } catch { /* retry below */ }
-    this.log.warn('City not resolved. Check Location in DashView settings. Retrying in 5 minutes.');
+    if(!this.abort.signal.aborted) this.log.warn('City not resolved. Check Location in DashView settings. Retrying in 5 minutes.');
   }
 
   private async resolveAgain(worker:Worker){
     if(this.abort.signal.aborted || this.camera.worker!==worker) return;
     const place=await this.location();
+    if(this.abort.signal.aborted || this.camera.worker!==worker) return;
     if(place) await worker.request('location',place).catch(()=>{});
     else this.locationRetry=setTimeout(()=>void this.resolveAgain(worker),300000);
   }
@@ -97,19 +113,22 @@ export class DashView {
       if(this.abort.signal.aborted) return;
       const c=this.config;
       const port=Number.isInteger(c.syncPort) && c.syncPort>=1024 && c.syncPort<=65535 ? c.syncPort:8789;
-      this.services??=new Services(this.root,port,()=>this.camera.worker,msg=>this.log.warn(msg),c.syncBind==='127.0.0.1'?'127.0.0.1':'0.0.0.0');
+      this.services??=new Services(this.root,port,()=>this.camera.worker,msg=>this.log.warn(msg),c.syncBind==='127.0.0.1'?'127.0.0.1':'0.0.0.0',
+        msg=>this.diagnostic(msg));
       const [python,place]=await Promise.all([setup(this.root,msg=>this.log.info(msg),this.abort.signal),this.location()]);
       if(this.abort.signal.aborted) return;
+      this.diagnostic(`DashView 1.1.2, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock, ${c.dateName===true?'date label':'centred date'}.`);
       const worker=new Worker(python,{
-        root:this.root,...place,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
+        root:this.root,...place,diagnostics:c.diagnostics===true,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
         finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',
-        accent:/^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
+        accent:typeof c.accent==='string' && /^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
         secondsBar:c.secondsBar!==false,swipeIndicators:c.swipeIndicators!==false,
         agenda:title(c.agenda,'Agenda'),groceries:title(c.groceries,'Groceries'),dateName:c.dateName===true
       });
       this.camera.attach(worker);
       this.watchdog=setTimeout(()=>worker.close(),60000);
       worker.on('name',name=>this.rename(name));
+      worker.on('diagnostic',message=>this.diagnostic(message));
       worker.once('ready',()=>{
         clearTimeout(this.watchdog);
         if(this.abort.signal.aborted) return;
@@ -141,7 +160,10 @@ export class DashView {
       });
     } catch (e){
       if(!this.abort.signal.aborted){
-        this.log.error('Setup failed: %s. Retrying in 2 minutes.',(e as Error).message.slice(0,600));
+        // Child process errors can contain paths, proxy settings or credentials.
+        const code=(e as NodeJS.ErrnoException).code;
+        const safe=typeof code==='string' && /^E[A-Z0-9_]{1,30}$/.test(code) ? code : 'check storage, platform support and internet access';
+        this.log.error(`Setup failed (${safe}). Retrying in 2 minutes.`);
         this.retry=setTimeout(()=>void this.start(),120000);
       }
     }

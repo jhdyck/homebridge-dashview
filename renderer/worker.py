@@ -50,6 +50,13 @@ class Dashboard:
         self.current = self.key = self.live = self.name = None
         self.restart = False
         self.lock = asyncio.Lock()
+        self.health = {}
+        self.retry_at = 0
+
+    def report(self,key,status):
+        if self.config.get('diagnostics') and self.health.get(key)!=status:
+            self.health[key] = status
+            send(diagnostic=status)
 
     async def refresh(self):
         async with self.lock:
@@ -62,19 +69,33 @@ class Dashboard:
                     send(name=name)
                 date = None
             forecast,status = self.weather.read(self.city)[:2] if self.zone else (None,'Set location')
-            events = self.feed.read(self.agenda,now)
+            if self.zone:
+                self.report('weather','weatherReady' if status=='Current' else 'weatherDelayed')
+            if forecast:
+                # Hourly details and the observation timestamp are not shown.
+                forecast = {k:forecast[k] for k in ('code','day','temp','high','low')}
+            events,agenda_status = self.feed.read(self.agenda,now)
+            if events:
+                events = dict(rows=events['rows'][:scene.list_capacity(scene.TODAY[2],True)])
+            music,state = player.latest
+            self.report('player','playerReady' if music else 'playerIdle')
             items,availability = self.feed.read(self.list,now)
             readings = [(None,date,'Current'),(self.city,forecast,status),
-                        (self.agenda,*events),(self.list,None if items is None else dict(rows=items),availability),
-                        (None,*player.latest)]
+                        (self.agenda,events,agenda_status),(self.list,None if items is None else dict(rows=items),availability),
+                        (None,music,state if not music else 'Current')]
             mode = self.config['theme']
             night = daylight.appearance(now,[self.city],mode)[0] if self.zone else int(mode=='dark')
             key = (readings,night)
             if key != self.key:
                 fade = bool(self.live and self.key and self.key[1]!=night)
-                self.current = await asyncio.to_thread(video.CameraVideo,readings,scene.palette(night),fade,
+                updated = await asyncio.to_thread(video.CameraVideo,readings,scene.palette(night),fade,
                     seconds_bar=self.config.get('secondsBar',True),
                     swipe_indicators=self.config.get('swipeIndicators',True))
+                if self.current and self.key[0][4][1]==music:
+                    updated.scroll_start = self.current.scroll_start
+                if self.live and self.config.get('diagnostics'):
+                    send(diagnostic='redraw')
+                self.current = updated
                 self.key = key
             return self.current
 
@@ -105,7 +126,14 @@ class Dashboard:
     async def poll(self):
         while True:
             await asyncio.sleep(1-time.time()%1)
-            await self.refresh()
+            try:
+                await self.refresh()
+            except Exception:
+                # A transient rendering failure must not stop future polls,
+                # including schedule expiries and the local midnight update.
+                if self.config.get('diagnostics') and time.monotonic()>=self.retry_at:
+                    send(diagnostic='refreshError')
+                    self.retry_at = time.monotonic()+60
 
     async def command(self, msg):
         action = msg['action']

@@ -238,16 +238,26 @@ def grocery_rows(rows,width,step,full,theme=DAY):
     return ink
 
 
-def paste_rows(image,rect,strip):
+def paste_rows(image,rect,strip,offset=0):
     x,y,w,h = rect
-    visible = strip.crop((0,0,w,h))
+    left,top = (round(offset),0) if strip.width>w else (0,int(offset))
+    visible = strip.crop((left,top,left+w,top+h))
     if strip.width>w:
-        # Freeze the actual opening crop of the marquee, including the
-        # same 14 px trailing fade as the encoder and the live canvas.
+        # Match the trailing fade of the marquee in the live canvas.
         fade = Image.new('L',(w,h),255)
         pen = ImageDraw.Draw(fade)
         for i in range(min(14,w)):
             pen.line((w-1-i,0,w-1-i,h-1),round(255*i/14))
+        visible.putalpha(ImageChops.multiply(visible.getchannel('A'),fade))
+    elif strip.height>h:
+        if offset>top:
+            following = strip.crop((0,top+1,w,top+h+1))
+            visible = Image.blend(visible,following,offset-top)
+        fade = Image.new('L',(w,h),255)
+        pen = ImageDraw.Draw(fade)
+        for i in range(min(14,h)):
+            for line in (i,h-i-1):
+                pen.line((0,line,w-1,line),round(255*i/14))
         visible.putalpha(ImageChops.multiply(visible.getchannel('A'),fade))
     image.paste(visible,(x,y),visible)
 

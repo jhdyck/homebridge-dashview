@@ -6,6 +6,7 @@ import io
 from pathlib import Path
 import sys
 import time
+import subprocess
 from types import SimpleNamespace as Widget
 import unittest
 from unittest.mock import patch
@@ -58,6 +59,38 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                         self.assertLess(len(frame),60000)
         camera.folder.cleanup()
 
+    def test_snapshot_is_square_and_uses_live_animation(self):
+        camera = video.CameraVideo(readings(),scene.DAY)
+        self.addCleanup(camera.folder.cleanup)
+        with patch.object(video.time,'time',return_value=30):
+            for size in ((640,360),(320,240),(360,640),(1920,1080),(4096,4096)):
+                image=Image.open(io.BytesIO(camera.snapshot(*size)))
+                edge=min(1088,*size)
+                self.assertEqual(image.size,(edge,edge))
+                self.assertGreater(min(image.getpixel((1,edge//2))),50)
+            mid=Image.open(io.BytesIO(camera.snapshot(1088,1088)))
+            self.assertGreater(mid.getpixel((300,1018))[0]-mid.getpixel((300,1018))[1],70)
+        with patch.object(video.time,'time',return_value=33):
+            later=Image.open(io.BytesIO(camera.snapshot(1088,1088)))
+        box=(630,230,880,460)
+        self.assertNotEqual(mid.crop(box),later.crop(box))
+
+    def test_scroll_interpolation_survives_h264(self):
+        camera=video.CameraVideo(readings(),scene.DAY)
+        self.addCleanup(camera.folder.cleanup)
+        _,(x,y,w,h),_=camera.strips[0]
+        masks=b''.join(scene.seconds_mask(3+i/30).tobytes() for i in range(60))
+        encoded=subprocess.check_output(video.camera_command(camera,3),input=masks,timeout=15)
+        # Only inspect the moving rows. Exclude the seconds bar and static base.
+        pixels=subprocess.check_output([video.FFMPEG,'-v','error','-f','h264','-i','pipe:0',
+            '-vf',f'crop={w}:{h}:{x}:{y},format=gray','-f','rawvideo','pipe:1'],input=encoded,timeout=15)
+        self.assertEqual(len(pixels),60*w*h)
+        frames=[Image.frombytes('L',(w,h),pixels[n:n+w*h]) for n in range(0,len(pixels),w*h)]
+        from PIL import ImageChops
+        changes=[sum(i*v for i,v in enumerate(ImageChops.difference(a,b).histogram())) for a,b in zip(frames,frames[1:])]
+        self.assertGreater(min(changes),max(changes)*0.35)
+        self.assertLess(max(changes),w*h*12)
+
     def test_colour(self):
         self.assertNotEqual(icon('⏰',29).tobytes(),icon('🧠',29).tobytes())
         img=scene.render(readings('⏰ Morning call'))
@@ -78,6 +111,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             d.config['dateName']=False
             await d.refresh()
             self.assertEqual(d.key[0][0][1],('Wednesday','December 30'))
+            d.current.folder.cleanup()
 
     def test_scheduled_expiry(self):
         from personal import Feed
@@ -96,6 +130,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         track=dict(title='🎧 '+'Very long song title '*3,artist='Example',album='Album',
                    position=20,duration=180,at=time.time(),running=True)
         cam=video.CameraVideo(readings('⏰ Meeting',track),scene.palette(1),True)
+        self.addCleanup(cam.folder.cleanup)
         self.assertEqual(Image.open(io.BytesIO(cam.snapshot(1088,1088))).size,(1088,1088))
         self.assertEqual(len(cam.strips),2)
         async with aclosing(video.animated(cam)) as stream:

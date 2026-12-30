@@ -3,10 +3,11 @@ import {test} from 'node:test';
 import {EventEmitter,once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createSocket} from 'node:dgram';
+import {Server} from 'node:net';
 import {randomBytes} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join,resolve} from 'node:path';
-import {fork} from 'node:child_process';
+import {fork,spawnSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {RtpPacket, SrtpSession, SrtcpSession, ProtectionProfileAes128CmHmacSha1_80} from 'werift-rtp';
 import {encode,decode,decodeWithLists,writeUInt16 as u16,writeUInt32 as u32,writeFloat32LE as float}
@@ -15,7 +16,56 @@ import {REQUIRED_VIDEO_RESOLUTIONS} from '../node_modules/@homebridge/hap-nodejs
 import {HomebridgeAPI} from '../node_modules/homebridge/dist/api.js';
 import register,{DashView} from '../dist/index.js';
 import {candidates,select} from '../dist/location.js';
-import {payloads,requestsPicture} from '../dist/camera.js';
+import {Camera,VideoClock,payloads,requestsPicture,receiverStats} from '../dist/camera.js';
+
+const root=resolve('.local/hb');
+mkdirSync(root,{recursive:true});
+new HomebridgeAPI().user.setStoragePath(root);
+
+test('video clock stays aligned across report jitter, timestamp wrap and pauses',()=>{
+  const clock=new VideoClock(0xffffff00);
+  const first=clock.frame(500,30,135);
+  assert.equal(first.timestamp,0xffffff00);
+  let previous=first;
+  for(let n=1;n<=120;n++){
+    const next=clock.frame(500+n*1000/30+(n%3)*4,30,2);
+    assert.equal((next.timestamp-previous.timestamp)>>>0,3000);
+    assert(next.start+2>previous.start+(n===1?135:2)+30);
+    previous=next;
+  }
+  const a=clock.report(500.25),b=clock.report(1009.75);
+  assert.equal((b.rtpTimestamp-a.rtpTimestamp)>>>0,45855);
+  assert(Math.abs(Number(b.ntpTimestamp-a.ntpTimestamp)/2**32-.5095)<1e-8);
+  assert.equal((clock.frame(5500,15,1).timestamp-first.timestamp)>>>0,450000);
+});
+
+test('receiver diagnostics only summarize the matching stream',()=>{
+  const rr=Buffer.alloc(32);
+  rr.set([129,201,0,7]);
+  rr.writeUInt32BE(42,8);
+  rr[12]=16;
+  rr.writeUInt32BE(180,20);
+  assert.equal(receiverStats(rr,42),'receiver loss 6.3%, jitter 2.0 ms');
+  assert.equal(receiverStats(rr,43),undefined);
+  assert.equal(receiverStats(rr.subarray(0,20),42),undefined);
+});
+
+test('only simultaneous identical snapshots share work and diagnostics start off',async()=>{
+  const logs=[];
+  const cam=new Camera(()=>{},{info:v=>logs.push(v),warn:v=>logs.push(v)});
+  const renderer=new EventEmitter();
+  let calls=0;
+  renderer.request=async()=>Buffer.from(String(++calls)).toString('base64');
+  cam.attach(renderer);
+  const snap=promisify(cam.handleSnapshotRequest.bind(cam));
+  const [one,two]=await Promise.all([snap({width:640,height:360}),snap({width:360,height:360})]);
+  assert.deepEqual(one,two);
+  assert.equal(calls,1);
+  assert.notDeepEqual(await snap({width:640,height:360}),one);
+  await assert.rejects(snap({width:1.5,height:360}));
+  assert.equal(calls,2);
+  assert.deepEqual(logs,[]);
+});
 
 test('city, region and country disambiguate names',()=>{
   const rows=['Ontario','Quebec'].map(admin1=>({admin1,name:'Waterloo',country:'Canada',
@@ -91,14 +141,12 @@ async function openHomeKitStream(accessory,hap,sock,key,salt) {
 
 test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   {timeout:240000},async t=>{
-  const root=resolve('.local/hb');
-  mkdirSync(root,{recursive:true});
   const api=new HomebridgeAPI();
-  api.user.setStoragePath(root);
   const registered=once(api,'registerPlatform');
   register(api);
   assert((await registered).includes('DashView'));
-  const plugin=new DashView(console,{dateName:true,syncBind:'127.0.0.1',syncPort:48789},api);
+  const logs=[];
+  const plugin=new DashView({...console,info:v=>logs.push(v)},{dateName:true,diagnostics:true,syncBind:'127.0.0.1',syncPort:48789},api);
   t.after(()=>api.emit('shutdown'));
   const published=once(api,'publishExternalAccessories');
   api.emit('didFinishLaunching');
@@ -107,11 +155,20 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.match(accessory.displayName,/^\w+, \w+ \d+$/);
   const uuid=accessory.UUID;
   const label=accessory.getService(api.hap.Service.AccessoryInformation).getCharacteristic(api.hap.Characteristic.Name);
+  const configured=accessory.getService(api.hap.Service.AccessoryInformation)
+    .getCharacteristic(api.hap.Characteristic.ConfiguredName);
   const today=accessory.displayName;
+  assert.equal(configured.value,today);
+  assert(configured.props.perms.includes('ev'));
   label.updateValue(today+' 1A2B');
   await Promise.resolve();
   assert.equal(label.value,today);
+  const changes=[];
+  configured.on('change',v=>changes.push(v.newValue));
+  plugin.camera.worker.emit('name','Tuesday, December 29');
   plugin.camera.worker.emit('name','Wednesday, December 30');
+  assert.equal(changes.at(-1),'Wednesday, December 30');
+  assert.equal(configured.value,'Wednesday, December 30');
   assert.equal(accessory.getService(api.hap.Service.AccessoryInformation)
     .getCharacteristic(api.hap.Characteristic.Name).value,'Wednesday, December 30');
   assert.equal(accessory.UUID,uuid);
@@ -138,7 +195,7 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.equal(snapshot.readUInt16BE(0),0xffd8);
   const sof=snapshot.indexOf(Buffer.from([255,192]));
   assert.equal(snapshot.readUInt16BE(sof+5),270);
-  assert.equal(snapshot.readUInt16BE(sof+7),480);
+  assert.equal(snapshot.readUInt16BE(sof+7),270);
   const sock=createSocket('udp4');
   sock.bind(0,'127.0.0.1');
   await once(sock,'listening');
@@ -161,6 +218,8 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   await received;
   assert.equal(viewer.feedback,true);
   const stamps=[];
+  const reportsSeen=[];
+  const converted=[];
   let reports=0,backlog=0,last=performance.now(),peak=0;
   sock.on('message',data=>{
     assert(data.length<=1200);
@@ -168,7 +227,13 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
     backlog=Math.max(0,backlog-(now-last)*2500)+data.length;
     peak=Math.max(peak,backlog);
     last=now;
-    if(data[1]===200){assert.equal(rtcp.decrypt(data)[1],200);reports++;return;}
+    if(data[1]===200){
+      const sr=rtcp.decrypt(data);
+      assert.equal(sr[1],200);
+      reportsSeen.push({wall:sr.readBigUInt64BE(8),rtp:sr.readUInt32BE(16)});
+      reports++;
+      return;
+    }
     const pkt=RtpPacket.deSerialize(rtp.decrypt(data));
     assert.equal(pkt.header.ssrc,response.video.ssrc);
     if(pkt.header.marker) stamps.push(pkt.header.timestamp);
@@ -199,9 +264,15 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert(frame,'No IDR after picture loss');
   assert([...payloads(frame,1200)].some(({data})=>(data[0]&31)===28 && (data[1]&31)===5));
   stamps.length=0;
+  const originalSend=viewer.send.bind(viewer);
+  viewer.send=data=>{if(converted.length<5)converted.push(data);originalSend(data);};
   const smaller=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
   await stream({sessionID,type:'reconfigure',video:{width:320,height:240,fps:15,max_bit_rate:250,rtcp_interval:.5}});
   await smaller;
+  const pixels=spawnSync(cam.worker.ffmpeg,['-v','error','-f','h264','-i','pipe:0','-frames:v','1',
+    '-pix_fmt','gray','-f','rawvideo','pipe:1'],{input:Buffer.concat(converted)});
+  assert.equal(pixels.status,0);
+  assert.equal(pixels.stdout.length,240*240);
   assert.equal((stamps[31]-stamps[16])>>>0,90000);
   stamps.length=0;
   const reduced=once(sock,'enough',{signal:AbortSignal.timeout(10000)});
@@ -249,4 +320,57 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.equal(cam.viewers.size,0);
   await call('/reset');
   assert.equal((await push(key,raw)).status,401);
+  assert(reportsSeen.length>=2);
+  for(let i=1;i<reportsSeen.length;i++){
+    const a=reportsSeen[i-1],b=reportsSeen[i];
+    assert(Math.abs(((b.rtp-a.rtp)>>>0)-90000*Number(b.wall-a.wall)/2**32)<1.2);
+  }
+  const log=logs.join('\n');
+  assert.match(log,/output 240x240/);
+  assert.match(log,/Sync HTTP 401/);
+  assert.match(log,/Snapshot .*270x270/);
+  assert.match(log,/Configured Name/);
+  assert.match(log,/max send gap/);
+  assert(!log.includes(key));
+  assert(!log.includes(k.toString('base64')));
+  assert.doesNotMatch(log,/Broccoli|Pears|127\.0\.0\.1|Tuesday/);
+});
+
+test('empty settings, invalid settings and offline lookup allow a clean restart', {timeout:60000}, async t=>{
+  // Exercise empty config safely, without opening the normal LAN port.
+  const listen=Server.prototype.listen;
+  let port=0;
+  t.mock.method(Server.prototype,'listen',function(...args){
+    if(args[0]===8789){
+      args[0]=port;
+      args[1]='127.0.0.1';
+    }
+    return listen.apply(this,args);
+  });
+  const offline=t.mock.method(globalThis,'fetch',async()=>{throw Error('offline');});
+  for(const settings of [{},{syncPort:-1,theme:7,location:'Example City',accent:['#123456'],diagnostics:'yes'}]){
+    const api=new HomebridgeAPI();
+    const messages=[];
+    const plugin=new DashView({...console,info:msg=>messages.push(msg),warn:msg=>messages.push(msg)},settings,api);
+    const ready=once(api,'publishExternalAccessories',{signal:AbortSignal.timeout(18000)});
+    try {
+      api.emit('didFinishLaunching');
+      const [[accessory]]=await ready;
+      assert.equal(accessory.displayName,'DashView');
+      assert(!accessory.getService(api.hap.Service.AccessoryInformation)
+        .testCharacteristic(api.hap.Characteristic.ConfiguredName));
+      const address=plugin.services.sync.address();
+      assert.equal(address.address,'127.0.0.1');
+      if(port) assert.equal(port,address.port);
+      port=address.port;
+      assert(!messages.some(m=>m.includes('host clock')));
+    } finally {
+      const stopped=plugin.camera.worker && once(plugin.camera.worker,'closed',{signal:AbortSignal.timeout(11000)});
+      api.emit('shutdown');
+      await stopped;
+    }
+    assert(!plugin.services.sync.listening);
+    assert(!plugin.services.control.listening);
+  }
+  assert(offline.mock.callCount()>=1);
 });

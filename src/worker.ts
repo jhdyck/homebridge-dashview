@@ -4,15 +4,22 @@ import {createInterface} from 'node:readline';
 import {join} from 'node:path';
 import {renderer} from './setup.js';
 
+const messages:Record<string,string>={
+  redraw:'Visible content changed. Refreshing the active encoder.',
+  weatherReady:'Weather available.',weatherDelayed:'Weather delayed or unavailable.',
+  playerReady:'Now Playing received an update.',playerIdle:'Now Playing idle or disconnected.',
+  refreshError:'Dashboard refresh failed. Retrying automatically.'
+};
+
 export class Worker extends EventEmitter {
   private proc:ChildProcessWithoutNullStreams;
   private next = 0;
   private pending = new Map<number,(error?:Error,value?:any)=>void>();
   ffmpeg = '';
 
-  constructor(python:string, config:object) {
+  constructor(python:string, config:Record<string,unknown> & {root:string}) {
     super();
-    const env={...process.env};
+    const env:NodeJS.ProcessEnv={...process.env,TMPDIR:config.root};
     if(process.platform==='darwin') env.DYLD_FALLBACK_LIBRARY_PATH??='/opt/homebrew/lib:/usr/local/lib:/usr/lib';
     this.proc = spawn(python,['-Bu', join(renderer,'worker.py')],{cwd:renderer,env});
     this.proc.stderr.resume(); // Libraries may log private metadata.
@@ -28,6 +35,8 @@ export class Worker extends EventEmitter {
       try { msg = JSON.parse(line); } catch { return; }
       if (msg.ready) { this.ffmpeg=msg.ready; this.emit('ready'); }
       else if (msg.name) this.emit('name',msg.name);
+      else if (msg.diagnostic && Object.hasOwn(messages,msg.diagnostic))
+        this.emit('diagnostic',messages[msg.diagnostic]);
       else if (msg.streamError) this.emit('streamError');
       else if (msg.frame) this.emit('frame',Buffer.from(msg.frame,'base64'),msg.keyframe);
       else this.pending.get(msg.id)?.(msg.error ? Error(msg.error) : undefined,msg.result);

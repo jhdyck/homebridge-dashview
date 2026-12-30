@@ -19,7 +19,7 @@ export function candidates(rows:any[], input:string):Place[] {
   return places;
 }
 
-export async function lookup(input:string) {
+export async function lookup(input:string,signal?:AbortSignal) {
   const name=input.split(',')[0].trim();
   if(name.length<2 || name.length>100) return [];
   const params=new URLSearchParams({name,language:'en',count:'100'});
@@ -32,7 +32,7 @@ export async function lookup(input:string) {
     }
   }
   const response=await fetch('https://geocoding-api.open-meteo.com/v1/search?'+params,
-    {redirect:'error',signal:AbortSignal.timeout(8000)});
+    {redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(8000)]):AbortSignal.timeout(8000)});
   if(!response.ok) throw Error('City lookup unavailable');
   return candidates((await response.json() as any).results||[],input);
 }

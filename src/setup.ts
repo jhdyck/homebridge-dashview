@@ -11,14 +11,15 @@ export const renderer = join(import.meta.dirname, '..', 'renderer');
 const run = promisify(execFile);
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
-async function ensureUv(root:string, platform:string) {
+async function ensureUv(root:string, platform:string, signal?:AbortSignal) {
   const wheel = wheels[platform as keyof typeof wheels];
   if (!wheel || (process.platform === 'linux' && !(process.report.getReport() as {header:{glibcVersionRuntime?:string}}).header.glibcVersionRuntime))
     throw Error('DashView requires 64-bit macOS or glibc Linux on Intel/AMD or ARM.');
   const [url, digest] = wheel;
   const path = join(root, 'uv-'+digest.slice(0,12));
   if (!existsSync(path)) {
-    const res = await fetch(url, {signal: AbortSignal.timeout(180000)});
+    const timeout=AbortSignal.timeout(180000);
+    const res = await fetch(url, {signal:signal?AbortSignal.any([signal,timeout]):timeout});
     if (!res.ok) throw Error('Python installer download failed: HTTP '+res.status);
     const data = Buffer.from(await res.arrayBuffer());
     if (sha(data) !== digest) throw Error('Python installer checksum mismatch');
@@ -41,8 +42,8 @@ export async function setup(root:string, log:(msg:string)=>void, signal?:AbortSi
   const ready = join(envDir,'.ready');
   if (!existsSync(ready) || !existsSync(python)) {
     log('Preparing the DashView renderer. First launch needs internet access and can take several minutes.');
-    const uv = await ensureUv(root,platform);
-    const opts = {signal,timeout:600000,cwd:root,env:{...process.env,UV_NO_CONFIG:'1',
+    const uv = await ensureUv(root,platform,signal);
+    const opts = {signal,timeout:600000,cwd:root,env:{...process.env,TMPDIR:root,UV_NO_CONFIG:'1',
       UV_CACHE_DIR:join(root,'cache'),UV_PYTHON_INSTALL_DIR:join(root,'python'),
       UV_PYTHON_BIN_DIR:join(root,'bin'),UV_NO_PROGRESS:'1'}};
     await run(uv,['venv','--clear','--python','3.14',envDir],opts);

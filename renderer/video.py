@@ -6,7 +6,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 from imageio_ffmpeg import get_ffmpeg_exe
 import scene
 
@@ -49,12 +49,11 @@ class CameraVideo:
         self.folder = tempfile.TemporaryDirectory(prefix='dashview-')
         self.source = Path(self.folder.name)/'base.png'
         base.save(self.source,compress_level=1)
-        self.still = base.copy()
+        self.still = base
         self.strips = []
         self.horizontal = set()
         self.transition = None
         for index,(rect,strip) in enumerate(scrolls):
-            scene.paste_rows(self.still,rect,strip)
             path = self.source.with_name(f'rows-{index}.png')
             strip.save(path,compress_level=2)
             distance = strip.height-rect[3]
@@ -65,11 +64,28 @@ class CameraVideo:
         if fade:
             transition(self,readings)
 
+    def motion(self,index,distance,now):
+        horizontal = index in self.horizontal
+        speed = TITLE_SPEED if horizontal else SCROLL_SPEED
+        cycle = SCROLL_HOLD+distance/speed
+        phase = (now-(self.scroll_start or now) if horizontal else now)%cycle
+        return speed,cycle,phase
+
     def snapshot(self,w,h):
+        now = time.time()
         image = self.still.copy()
-        stamp_bars(image,self.bars,int(time.time()),self.theme)
-        if (w,h) != image.size:
-            image = ImageOps.pad(image,(w,h),method=Image.Resampling.LANCZOS,color='#111111')
+        for i,(path,rect,distance) in enumerate(self.strips):
+            speed,_,phase = self.motion(i,distance,now)
+            with Image.open(path) as strip:
+                scene.paste_rows(image,rect,strip,max(0,phase-SCROLL_HOLD)*speed)
+        stamp_bars(image,self.bars,now,self.theme)
+        if self.options['seconds_bar']:
+            x,y,width,height = scene.SECONDS_BAR
+            image.paste(self.theme.accent,(x,y,x+width,y+height+1),scene.seconds_mask(now))
+        # Home crops its own tiles. Never bake a 16:9 or 4:3 matte into a JPEG.
+        edge = min(w,h,image.width)
+        if edge != image.width:
+            image = image.resize((edge,edge),Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         image.save(buf,'JPEG',quality=97,subsampling=0)
         return buf.getvalue()
@@ -128,21 +144,26 @@ def camera_command(camera, scroll_time):
         cmd += ['-framerate',rate,'-i',str(path)]
         stream = cmd.count("-i")-1
         horizontal = i in camera.horizontal
-        speed = TITLE_SPEED if horizontal else SCROLL_SPEED
-        cycle = SCROLL_HOLD+distance/speed
-        # Preserve grocery phase across encoder changes, including
-        # the pause when the first item returns to the top.
-        phase = ((scroll_time-camera.scroll_start) if horizontal else scroll_time)%cycle
+        speed,cycle,phase = camera.motion(i,distance,scroll_time)
         offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{SCROLL_HOLD})*{speed}"
+        source = f"[{stream}:v]format=rgba,loop=loop=-1:size=1:start=0,{stamp},"
         if horizontal:
-            crop = f"'{offset}':0"
             edge = "min(1,(W-1-X)/14)"
+            graph.append(source+f"crop={w}:{h}:'{offset}':0:exact=1,split=2[rgba{i}][color{i}]")
         else:
-            crop = f"0:'{offset}'"
             edge = "min(1,min(Y,H-1-Y)/14)"
-        # Only move ink. Keep the frosted panel fixed behind the rows.
-        graph.append(f"[{stream}:v]format=rgba,loop=loop=-1:size=1:start=0,{stamp},"
-                     f"crop={w}:{h}:{crop}:exact=1,split=2[rgba{i}][color{i}]")
+            # 18 px/s at 30 fps advances by 0.6 px per frame. Interpolate
+            # neighbouring rows of just the viewport, including emoji and
+            # alpha. Compute the uniform weight on a tiny mask, once per tick.
+            top = f"min({distance-1},floor({offset}))"
+            fraction = f"round(255*({offset}-{top}))".replace("mod(t+","mod(T+")
+            weight = ':'.join(f"{c}='{fraction}'" for c in "rgba")
+            graph.append(source+f"crop={w}:{h+1}:0:'{top}':exact=1,format=gbrap,split[a{i}][b{i}]")
+            graph.append(f"[a{i}]crop={w}:{h}:0:0[upper{i}]")
+            graph.append(f"[b{i}]crop={w}:{h}:0:1[lower{i}]")
+            graph.append(f"nullsrc=s=4x4:r={rate},format=gbrap,geq={weight},"
+                         f"scale={w}:{h}:flags=neighbor,format=gbrap[weight{i}]")
+            graph.append(f"[upper{i}][lower{i}][weight{i}]maskedmerge,format=rgba,split[rgba{i}][color{i}]")
         graph.append(f'[rgba{i}]alphaextract[view{i}]')
         graph.append(f"nullsrc=s={w}x{h}:r={rate},format=gray,"
                      f"geq=lum='255*{edge}',trim=end_frame=1,"
@@ -170,16 +191,16 @@ def camera_command(camera, scroll_time):
     graph.append(f'color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[secondsColor]')
     graph.append(f'[secondsColor][{stream}:v]alphamerge=shortest=1[sweep]')
     graph.append(f'[{last}][sweep]overlay={x}:{y}:shortest=1[seconds]')
-    last = 'seconds'
-    graph.append('[seconds]format=yuv420p[v]')
+    graph.append('[seconds]format=yuv420p,setsar=1[v]')
     # The first frame is an IDR. Refresh columns progressively after that:
     # a single full refresh can otherwise consume four or five frame periods
-    # on the paced HomeKit socket. Keep the same quantizer for text and grain.
+    # on the paced HomeKit socket. Keep the opening picture at QP 13,
+    # spending slightly fewer bits on moving regions after it.
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
-            '-profile:v','high','-bf','0','-g',str(GOP),'-qp','13','-colorspace','bt709',
+            '-profile:v','high','-bf','0','-g',str(GOP),'-qp','15','-colorspace','bt709',
             '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
-            '-x264-params','aud=1:repeat-headers=1:intra-refresh=1:ref=1:ipratio=1:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
+            '-x264-params','aud=1:repeat-headers=1:intra-refresh=1:ref=1:ipratio=1.26:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
     return cmd+['-flush_packets','1','-f','h264','pipe:1']
 
 
