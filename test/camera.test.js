@@ -94,6 +94,11 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.equal(accessory.category,api.hap.Categories.IP_CAMERA);
   assert.match(accessory.displayName,/^\w+, \w+ \d+$/);
   const uuid=accessory.UUID;
+  const label=accessory.getService(api.hap.Service.AccessoryInformation).getCharacteristic(api.hap.Characteristic.Name);
+  const today=accessory.displayName;
+  label.updateValue(today+' 1A2B');
+  await Promise.resolve();
+  assert.equal(label.value,today);
   plugin.camera.worker.emit('name','Wednesday, December 30');
   assert.equal(accessory.getService(api.hap.Service.AccessoryInformation)
     .getCharacteristic(api.hap.Characteristic.Name).value,'Wednesday, December 30');

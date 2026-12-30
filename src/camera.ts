@@ -59,6 +59,7 @@ class Viewer {
   private queue:Buffer[]=[];
   private queuedBytes=0;
   private pacing?:NodeJS.Timeout;
+  private nextBatch=0;
   private closed=false;
   private frames=0;
   private feedback=false;
@@ -150,6 +151,7 @@ class Viewer {
   private clearQueue(){
     clearTimeout(this.pacing);
     this.pacing=undefined;
+    this.nextBatch=0;
     this.queue=[];
     this.queuedBytes=0;
   }
@@ -160,14 +162,19 @@ class Viewer {
     this.pacing=undefined;
     try {
       const {video,targetAddress}=this.request;
-      let budget=3600;
+      const now=performance.now();
+      // Account for timer drift on slower hosts. Limit catch-up to 6 ms.
+      this.nextBatch=Math.max(now-6,this.nextBatch);
+      let budget=3600+Math.max(0,now-this.nextBatch)*1800;
       while(this.queue.length && this.queue[0].length<=budget){
         const packet=this.queue.shift()!;
         budget-=packet.length;
+        this.nextBatch+=packet.length/1800;
         this.queuedBytes-=packet.length;
         this.socket.send(packet,video.port,targetAddress);
       }
-      if(this.queue.length) this.pacing=setTimeout(()=>this.drain(),2);
+      if(this.queue.length) this.pacing=setTimeout(()=>this.drain(),Math.max(1,this.nextBatch-performance.now()));
+      else this.nextBatch=0;
     } catch { this.fail('UDP send failed'); }
   }
 
@@ -201,7 +208,7 @@ class Viewer {
       if(!this.frames) this.info('Camera sending first video frame.');
       this.frames++;
       if(this.queuedBytes>512*1024) return this.fail('video send queue stalled');
-      if(!this.pacing) this.drain();
+      if(!this.pacing){this.nextBatch=performance.now();this.drain();}
     } catch { this.fail('video packetization failed'); }
   }
 

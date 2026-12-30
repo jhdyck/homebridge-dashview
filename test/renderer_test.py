@@ -57,6 +57,19 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await d.refresh()
             self.assertEqual(d.key[0][0][1],('Wednesday','December 30'))
 
+    def test_scheduled_expiry(self):
+        from personal import Feed
+        feed = Feed()
+        feed.push('{"events":[{"title":"Meeting","source":"personal","start":100,"end":300,"visible_until":200},{"title":"Home","source":"personal","start":150,"end":400}],"groceries":[]}')
+        def labels(t):
+            data,_ = feed.read(Widget(kind='agenda',work=[]),datetime.fromtimestamp(t,ZoneInfo("UTC")))
+            return [row[1] for row in data['rows']]
+        self.assertEqual(labels(199),['Meeting','Home'])
+        self.assertEqual(labels(200),['Home'])
+
+    def test_subpixel_motion(self):
+        self.assertEqual(len({scene.seconds_mask(10+i/30).tobytes() for i in range(30)}),30)
+
     async def test_motion(self):
         track=dict(title='🎧 '+'Very long song title '*3,artist='Example',album='Album',
                    position=20,duration=180,at=time.time(),running=True)

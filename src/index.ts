@@ -39,7 +39,7 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.0.2');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.0');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
@@ -113,6 +113,17 @@ export class DashView {
         clearTimeout(this.watchdog);
         if(this.abort.signal.aborted) return;
         if(!this.published){
+          // Homebridge can append a unique discovery suffix on first publish.
+          // Preserve that network name and restore only the accessory label.
+          if(c.dateName===true){
+            const {Service,Characteristic}=this.api.hap;
+            const label=this.accessory.getService(Service.AccessoryInformation)!.getCharacteristic(Characteristic.Name);
+            const date=this.accessory.displayName;
+            label.once('change',({newValue})=>{
+              if(typeof newValue==='string' && newValue.startsWith(date+' ') && /^[0-9A-F]{4}$/.test(newValue.slice(date.length+1)))
+                queueMicrotask(()=>{ if(label.value===newValue) label.updateValue(date); });
+            });
+          }
           this.api.publishExternalAccessories(plugin,[this.accessory]);
           this.published=true;
           this.log.info('Camera ready. Add the nearby camera in Apple Home with your Homebridge pairing code.');

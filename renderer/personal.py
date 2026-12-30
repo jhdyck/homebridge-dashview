@@ -15,6 +15,9 @@ class Event(BaseModel):
     start: int = Field(ge=0,le=32503680000)
     end: int = Field(ge=0,le=32503680000)
     all_day: bool = False
+    # The Mac sends only calendars visible now. Expire them on the dashboard
+    # even if the Mac sleeps or loses network access before the next sync.
+    visible_until: int | None = Field(default=None,ge=0,le=32503680000)
 
     @model_validator(mode='after')
     def check_end(self):
@@ -55,6 +58,8 @@ class Feed:
         rows = []
         timestamp = now.timestamp()
         for event in sorted(snapshot.events,key=lambda e:(e.start,not e.all_day)):
+            if event.visible_until is not None and timestamp>=event.visible_until:
+                continue
             if event.source=='work' and not work:
                 continue
             end = event.end if event.end>event.start else event.start+60

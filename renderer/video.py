@@ -13,7 +13,10 @@ import scene
 FPS = 30
 FFMPEG = get_ffmpeg_exe()
 SCROLL_SPEED = 18
-TITLE_SPEED, SCROLL_HOLD = 36, 2
+# Advance horizontal titles by one pixel per output frame. Fractional crop
+# offsets would round to a repeating pattern of short and long steps.
+TITLE_SPEED, SCROLL_HOLD = FPS, 2
+GOP = 2*FPS
 FADE_SECONDS = 2
 
 
@@ -89,7 +92,10 @@ def camera_command(camera, scroll_time):
     cmd = [FFMPEG,'-nostdin','-v','error','-filter_complex_threads','2',
            '-framerate',rate,'-i',str(camera.source)]
     stamp = f'settb=1/{FPS},setpts=N'
-    graph = ['[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+    # Sharpen the still once, before the loop. Preserve text edges and grain
+    # without filtering 1088 square pixels again for each tick of the clock.
+    graph = ['[0:v]scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd,'
+             'format=yuv420p,unsharp=3:3:0.23:3:3:0.30,'
              'loop=loop=-1:size=1:start=0,'+stamp+'[base]']
     fading = camera.transition and time.monotonic()-camera.transition[0]<FADE_SECONDS
     last = 'base'
@@ -160,11 +166,12 @@ def camera_command(camera, scroll_time):
     graph.append(f'[{last}][sweep]overlay={x}:{y}:shortest=1[seconds]')
     last = 'seconds'
     graph.append('[seconds]format=yuv420p[v]')
+    # Fixed quantization keeps the stationary texture out of the inter frames.
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
-            '-profile:v','high','-bf','0','-g',rate,'-crf','13','-maxrate','3500k','-bufsize','900k','-colorspace','bt709',
+            '-profile:v','high','-bf','0','-g',str(GOP),'-qp','13','-colorspace','bt709',
             '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
-            '-x264-params','aud=1:repeat-headers=1:scenecut=0:rc-lookahead=0:force-cfr=1']
+            '-x264-params','aud=1:repeat-headers=1:ipratio=1:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
     return cmd+['-flush_packets','1','-f','h264','pipe:1']
 
 

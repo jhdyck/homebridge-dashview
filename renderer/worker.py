@@ -82,9 +82,9 @@ class Dashboard:
                 async with aclosing(video.animated(camera)) as frames:
                     n = 0
                     async for packet in frames:
-                        if n%30==0 and self.current is not camera:
+                        if self.current is not camera:
                             break
-                        send(frame=encode(packet),keyframe=n%30==0)
+                        send(frame=encode(packet),keyframe=n%video.GOP==0)
                         n += 1
         except Exception:
             send(streamError=True)

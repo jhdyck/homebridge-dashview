@@ -1,53 +1,18 @@
 import SwiftUI
 import EventKit
 import ServiceManagement
-
-private struct Link: Codable, Equatable {
-    var address = ""
-    var key = ""
-    var personal = ""
-    var work = ""
-    var groceries = ""
-}
-
-private struct Appointment: Encodable {
-    let title: String
-    let start, end: Int
-    let source: String
-    let all_day: Bool
-}
-
-private struct Snapshot: Encodable {
-    let groceries: [String]
-    let events: [Appointment]
-}
-
-private struct Problem: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-private func title(_ raw: String?) -> String {
-    let cleaned = (raw ?? "").components(separatedBy: .controlCharacters)
-        .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-    return cleaned.isEmpty ? "Untitled" : String(String.UnicodeScalarView(cleaned.unicodeScalars.prefix(160)))
-}
+import IOKit.ps
+import IOKit.pwr_mgt
 
 @MainActor
 private final class Sync: ObservableObject {
-    @Published var form = Link()
+    @Published var tab = 0
+    @Published var expanded: String?
+    @Published var search = ""
+    @Published var form = ConnectionInfo()
     @Published var calendars: [EKCalendar] = []
     @Published var lists: [EKCalendar] = []
-    @Published var status = "Allow access to choose what appears on HomeView."
+    @Published var status = "Choose sources, then enter your Homebridge details."
     @Published var busy = false
     @Published var paired = false
     @Published var confirmDisconnect = false
@@ -56,10 +21,8 @@ private final class Sync: ObservableObject {
     @Published var lastSuccess: Date?
     @Published var syncFailed = false
     var loginEnabled: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
-    var canConnect: Bool {
-        !form.address.isEmpty && form.key.count >= 30 && !form.personal.isEmpty &&
-        form.personal != form.work && !form.groceries.isEmpty
-    }
+    var canConnect: Bool { form.valid && (try? form.destination()) != nil }
+    var hasChanges: Bool { paired && form != saved }
 
     func setLogin(_ enabled: Bool) {
         loginError = nil
@@ -67,85 +30,188 @@ private final class Sync: ObservableObject {
             if enabled { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
         } catch {
-            loginError = "Check that Homebridge DashView Sync is in Applications. " + error.localizedDescription
+            loginError = "Check that DashView Sync is in Applications. " + error.localizedDescription
         }
         loginStatus = SMAppService.mainApp.status
     }
 
-    func syncNow() async {
-        if let saved { await send(saved) }
+    private let store = EKEventStore()
+    private var saved: ConnectionInfo?
+    private var timer: Timer?
+
+    private var powerSource: CFRunLoopSource?
+    private var assertion: IOPMAssertionID = 0
+    private var observing: [NSObjectProtocol] = []
+    private var pendingRefresh: Task<Void, Never>?
+    private var cached: Snapshot?
+    private var cachedAt = Date.distantPast
+    private var cachedWindows: [String: Date] = [:]
+    private var revision = 0
+    @Published var powerStatus = ""
+    @Published var preventIdle = UserDefaults.standard.bool(forKey: "syncOnPower") {
+        didSet {
+            UserDefaults.standard.set(preventIdle, forKey: "syncOnPower")
+            updatePower()
+        }
     }
 
-    private let store = EKEventStore()
-    private let file = URL.applicationSupportDirectory.appending(path: "Homebridge DashView Sync/connection.json")
-    private var saved: Link?
-    private var timer: Timer?
-    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    func updatePower() {
+        let onAC = IOPSGetTimeRemainingEstimate() == kIOPSTimeRemainingUnlimited
+        let needed = preventIdle && paired && onAC && powerSource != nil
+        if needed && assertion == 0 {
+            var token: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                    IOPMAssertionLevel(kIOPMAssertionLevelOn), "DashView Sync on external power" as CFString,
+                    &token) == kIOReturnSuccess { assertion = token }
+        } else if !needed && assertion != 0 {
+            IOPMAssertionRelease(assertion)
+            assertion = 0
+        }
+        let message = !preventIdle ? "" : !paired ? "Starts after you connect." :
+            !onAC ? "Paused on battery." : assertion != 0 ? "Active on external power." : "Power management unavailable."
+        if message != powerStatus { powerStatus = message }
+    }
+
+    private func changed() {
+        revision += 1
+        cached = nil
+        guard paired else { return }
+        pendingRefresh?.cancel()
+        pendingRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, let link = self.saved else { return }
+            await self.send(link)
+        }
+    }
+
+    private func startMonitoring() {
+        updatePower()
+        timer?.invalidate()
+        timer = nil
+        cached = nil
+        pendingRefresh?.cancel()
+        guard paired else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.tick() }
+        }
+        timer?.tolerance = 4
+    }
+
+    private func windows(_ link: ConnectionInfo) -> [String: Date] {
+        let now = Date()
+        return link.calendars.compactMapValues { $0.until(now) }
+    }
+
+    private func tick() async {
+        guard let link = saved, !busy else { return }
+        updatePower()
+        let needsRead = cached == nil || Date().timeIntervalSince(cachedAt) >= 900 ||
+            windows(link) != cachedWindows ||
+            (!link.calendars.isEmpty && EKEventStore.authorizationStatus(for: .event) != .fullAccess) ||
+            (!link.lists.isEmpty && EKEventStore.authorizationStatus(for: .reminder) != .fullAccess)
+        if needsRead || syncFailed || Date().timeIntervalSince(lastSuccess ?? .distantPast) >= 110 {
+            await send(link, reuse: !needsRead)
+        }
+    }
 
     init() {
-        if let data = try? Data(contentsOf: file), let link = try? JSONDecoder().decode(Link.self, from: data) {
-            saved = link
-            form = link
-            paired = true
-            Task { await send(link) }
+        powerSource = IOPSNotificationCreateRunLoopSource({ pointer in
+            guard let pointer else { return }
+            let owner = Unmanaged<Sync>.fromOpaque(pointer).takeUnretainedValue()
+            Task { @MainActor in owner.updatePower() }
+        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
+        if let source = powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+        for name in [Notification.Name.EKEventStoreChanged, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged] {
+            observing.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.changed() }
+            })
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                if let self, let link = self.saved { await self.send(link) }
+        observing.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.updatePower(); self?.changed() }
+        })
+        refresh()
+        do {
+            if let link = try Vault.load() {
+                saved = link
+                form = link
+                paired = true
+                Task { await syncNow() }
             }
-        }
+        } catch { fail(error) }
+        startMonitoring()
     }
 
-    func allow() async {
+    func syncNow() async { if let link = saved { await send(link) } }
+
+    private func fail(_ error: Error) {
+        syncFailed = true
+        status = error.localizedDescription
+    }
+
+    func allow(_ kind: EKEntityType) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            guard try await store.requestFullAccessToEvents(),
-                  try await store.requestFullAccessToReminders() else {
-                throw Problem("Allow full access to Calendars and Reminders in System Settings → Privacy & Security.")
+            let granted: Bool
+            if kind == .event { granted = try await store.requestFullAccessToEvents() }
+            else { granted = try await store.requestFullAccessToReminders() }
+            refresh()
+            guard granted else {
+                throw Problem("Allow full access in System Settings → Privacy & Security, then refresh.")
             }
-            try refresh()
-            status = "Choose a calendar and reminders list. A work calendar is optional."
-        } catch { status = error.localizedDescription }
+            status = "Select the sources you want to show."
+            syncFailed = false
+        } catch { fail(error) }
     }
 
-    private func refresh() throws {
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess,
-              EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
-            throw Problem("Allow access to Calendars and Reminders to continue.")
-        }
-        calendars = store.calendars(for: .event)
-        lists = store.calendars(for: .reminder)
-    }
-
-    private func snapshot(_ link: Link) async throws -> Snapshot {
-        try refresh()
-        guard let home = calendars.first(where: { $0.calendarIdentifier == link.personal }),
-              link.work.isEmpty || calendars.contains(where: { $0.calendarIdentifier == link.work }),
-              link.work != link.personal,
-              let list = lists.first(where: { $0.calendarIdentifier == link.groceries }) else {
-            throw Problem("Choose a calendar and reminders list. Check that each account is available on this Mac.")
-        }
-        let start = Date()
-        let end = Calendar.current.date(byAdding: .day, value: 7, to: start)!
-        let query = store.predicateForEvents(withStart: start, end: end, calendars: [home] + calendars.filter { $0.calendarIdentifier == link.work })
-        let events = store.events(matching: query).filter {
-            $0.status != .canceled && $0.endDate > start &&
-            !($0.attendees ?? []).contains(where: { $0.isCurrentUser && $0.participantStatus == .declined })
-        }.sorted { $0.startDate < $1.startDate }.prefix(200).map { event in
-            Appointment(title: title(event.title), start: Int(event.startDate.timeIntervalSince1970),
-                        end: Int(event.endDate.timeIntervalSince1970),
-                        source: event.calendar.calendarIdentifier == link.work ? "work" : "personal",
-                        all_day: event.isAllDay)
-        }
-        let pending = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [list])
-        let items: [String]? = await withCheckedContinuation { continuation in
-            store.fetchReminders(matching: pending) { rows in
-                continuation.resume(returning: rows?.filter { !$0.isCompleted }.prefix(200).map { title($0.title) })
+    func refresh() {
+        func sources(_ kind: EKEntityType) -> [EKCalendar] {
+            guard EKEventStore.authorizationStatus(for: kind) == .fullAccess else { return [] }
+            return store.calendars(for: kind).sorted {
+                ($0.source.title, $0.title, $0.calendarIdentifier) < ($1.source.title, $1.title, $1.calendarIdentifier)
             }
         }
-        guard let items else { throw Problem("Could not read Reminders. Check access and try again.") }
+        calendars = sources(.event)
+        lists = sources(.reminder)
+    }
+
+    private func snapshot(_ link: ConnectionInfo) async throws -> Snapshot {
+        refresh()
+        let selected = calendars.filter { link.calendars[$0.calendarIdentifier] != nil }
+        let shopping = lists.filter { link.lists.contains($0.calendarIdentifier) }
+        let missing = selected.count != link.calendars.count || shopping.count != link.lists.count
+        let now = Date()
+        let until = link.calendars.compactMapValues { $0.until(now) }
+        let visible = selected.filter { until[$0.calendarIdentifier] != nil }
+        var events = [Appointment]()
+        // EventKit treats an empty selection like all calendars. Never query it.
+        if !visible.isEmpty, let end = Calendar.current.date(byAdding: .day, value: 7, to: now) {
+            let query = store.predicateForEvents(withStart: now, end: end, calendars: visible)
+            let upcoming = store.events(matching: query).filter {
+                $0.status != .canceled && $0.endDate > now &&
+                !($0.attendees ?? []).contains(where: { $0.isCurrentUser && $0.participantStatus == .declined })
+            }.sorted { $0.startDate < $1.startDate }
+            for event in upcoming.prefix(200) {
+                guard let id = event.calendar?.calendarIdentifier, let cutoff = until[id] else { continue }
+                events.append(Appointment(title: title(event.title), start: max(0,Int(event.startDate.timeIntervalSince1970)),
+                    end: Int(event.endDate.timeIntervalSince1970), all_day: event.isAllDay,
+                    visible_until: cutoff == .distantFuture ? nil : Int(cutoff.timeIntervalSince1970)))
+            }
+        }
+        var items = [String]()
+        if !shopping.isEmpty {
+            let pending = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: shopping)
+            let rows: [String]? = await withCheckedContinuation { continuation in
+                store.fetchReminders(matching: pending) { rows in
+                    continuation.resume(returning: rows?.filter { !$0.isCompleted }.prefix(200).map { title($0.title) })
+                }
+            }
+            guard let rows else { throw Problem("Could not read Reminders. Check access and try again.") }
+            items = rows
+        }
+        if missing { status = "Some sources are unavailable. Check the selections and permissions." }
         return Snapshot(groceries: items, events: events)
     }
 
@@ -155,56 +221,69 @@ private final class Sync: ObservableObject {
         await send(form, connect: true)
     }
 
-    private func send(_ link: Link, connect: Bool = false) async {
+    private func send(_ link: ConnectionInfo, connect: Bool = false, reuse: Bool = false) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            guard let url = URL(string: link.address), ["http","https"].contains(url.scheme),
-                  url.host != nil, url.user == nil, url.password == nil, url.query == nil,
-                  url.fragment == nil, ["","/"].contains(url.path), link.key.count >= 30 else {
-                throw Problem("Enter the DashView address, including http:// and port, and paste the sync key.")
+            guard link.valid else { throw Problem("Check your sync key and calendar hours.") }
+            if let old = saved, try old.destination() != link.destination(), old.key == link.key {
+                throw Problem("For a new server, copy its own key from Homebridge.")
             }
-            if connect, let old = saved, old.address != link.address, old.key == link.key {
-                throw Problem("For a new address, reset the key on the destination DashView and paste the new key.")
-            }
-            var request = URLRequest(url: url.appending(path: "sync/apple"), timeoutInterval: 15)
-            request.httpMethod = "POST"
-            request.setValue("1", forHTTPHeaderField: "X-DashView")
-            request.setValue("Bearer " + link.key, forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(await snapshot(link))
-            let (_, response) = try await session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 204 else {
-                throw Problem("Sync rejected. Check the address, software version and sync key in DashView Settings.")
-            }
+            let version = revision
+            let active = windows(link)
+            let data: Snapshot
+            if reuse, let cached { data = cached }
+            else { data = try await snapshot(link) }
+            try await Transport.upload(data, to: link)
             if connect {
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                    withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try JSONEncoder().encode(link).write(to: file, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                do { try Vault.save(link) }
+                catch {
+                    saved = nil
+                    paired = false
+                    startMonitoring()
+                    throw error
+                }
                 saved = link
                 paired = true
+                startMonitoring()
+            }
+            if !reuse && revision == version {
+                cachedAt = Date()
+                cachedWindows = active
+                cached = data
             }
             lastSuccess = Date()
-            syncFailed = false
-            status = "Last synced " + Date().formatted(date: .omitted, time: .standard)
-        } catch {
-            syncFailed = true
-            status = error.localizedDescription
-        }
+            let missing = !Set(link.calendars.keys).isSubset(of: Set(calendars.map(\.calendarIdentifier))) ||
+                !link.lists.isSubset(of: Set(lists.map(\.calendarIdentifier)))
+            syncFailed = missing
+            status = missing ? "Synced available sources. Review missing selections." :
+                "Synced " + Date().formatted(date: .omitted, time: .standard) +
+                "  ·  \(data.events.count) events  ·  \(data.groceries.count) reminders"
+        } catch { fail(error) }
     }
 
-    func disconnect() {
+    func disconnect() async {
+        guard !busy, let old = saved else { return }
+        busy = true
+        defer { busy = false }
         do {
-            try FileManager.default.removeItem(at: file)
+            try Vault.clear()
             saved = nil
             paired = false
+            preventIdle = false
+            startMonitoring()
             lastSuccess = nil
-            syncFailed = false
-            form.key = ""
-            status = "Sync stopped. Reset the key in DashView to clear the last snapshot."
-        } catch { status = error.localizedDescription }
+            form = ConnectionInfo()
+            status = "Clearing the dashboard…"
+            do {
+                try await Transport.upload(Snapshot(groceries: [], events: []), to: old)
+                syncFailed = false
+                status = "Disconnected. Dashboard data cleared."
+            } catch {
+                throw Problem("Disconnected locally. Reset the key in Homebridge to clear the last update.")
+            }
+        } catch { fail(error) }
     }
 }
 
@@ -235,8 +314,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         glyph.isTemplate = true
         statusItem.button?.image = glyph
-        statusItem.button?.toolTip = "Homebridge DashView Sync"
-        statusItem.button?.setAccessibilityLabel("Homebridge DashView Sync")
+        statusItem.button?.toolTip = "DashView Sync"
+        statusItem.button?.setAccessibilityLabel("DashView Sync")
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -265,20 +344,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         add("Sync Now", "arrow.triangle.2.circlepath", #selector(syncNow), key: "r", enabled: sync.paired && !sync.busy)
         add("Settings…", "gearshape", #selector(showSettings), key: ",")
         menu.addItem(.separator())
-        add("Quit Homebridge DashView Sync", "power", #selector(quit), key: "q")
+        add("Quit DashView Sync", "power", #selector(quit), key: "q")
     }
 
     @objc private func syncNow() { Task { await sync.syncNow() } }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func showSettings() {
         sync.loginStatus = SMAppService.mainApp.status
+        sync.refresh()
         if preferences == nil {
             let controller = NSHostingController(rootView: Connection(sync: sync))
             let window = NSWindow(contentViewController: controller)
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
+            window.setContentSize(NSSize(width: 574, height: 620))
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.title = "Homebridge DashView Sync"
+            window.title = "DashView Sync"
             window.isReleasedWhenClosed = false
             window.center()
             preferences = window
@@ -288,71 +369,229 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 }
 
+private struct Schedule: View {
+    @Binding var visibility: Visibility
+
+    private func clock(_ minute: Int) -> String {
+        if minute == 1440 { return "Midnight" }
+        return (Calendar.current.date(from: DateComponents(hour: minute/60, minute: minute%60)) ?? Date())
+            .formatted(date: .omitted, time: .shortened)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Visibility", selection: $visibility.scheduled) {
+                Text("Always").tag(false)
+                Text("Scheduled").tag(true)
+            }.pickerStyle(.segmented).frame(maxWidth: 320)
+            if visibility.scheduled {
+                ForEach($visibility.periods) { $period in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 5) {
+                            ForEach([2,3,4,5,6,7,1], id: \.self) { day in
+                                let on = period.days.contains(day)
+                                Button {
+                                    if on { period.days.remove(day) } else { period.days.insert(day) }
+                                } label: {
+                                    Text(Calendar.current.shortWeekdaySymbols[day-1]).font(.callout.weight(.medium))
+                                        .frame(maxWidth: .infinity, minHeight: 26)
+                                        .background(on ? Color.accentColor.opacity(0.19) : Color.secondary.opacity(0.08),
+                                                    in: RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(Calendar.current.weekdaySymbols[day-1])
+                                .accessibilityValue(on ? "Selected" : "Off")
+                            }
+                        }
+                        HStack {
+                            Picker("From", selection: $period.start) {
+                                ForEach(0..<96, id: \.self) { Text(clock($0*15)).tag($0*15) }
+                            }
+                            Picker("To", selection: $period.end) {
+                                ForEach(1..<97, id: \.self) { Text(clock($0*15)).tag($0*15) }
+                            }
+                            if visibility.periods.count > 1 {
+                                Button {
+                                    let id = period.id
+                                    visibility.periods.removeAll { $0.id == id }
+                                } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                                    .accessibilityLabel("Remove hours")
+                            }
+                        }
+                        if !period.valid {
+                            Text("Select days and an end time later than the start. Split overnight hours at midnight.")
+                                .font(.callout).foregroundStyle(.red)
+                        }
+                    }
+                }
+                Button("Add hours", systemImage: "plus") { visibility.periods.append(Hours()) }
+            }
+        }.padding(.vertical, 6)
+    }
+}
+
 private struct Connection: View {
     @ObservedObject var sync: Sync
 
-    func picker(_ label: String, _ selection: Binding<String>, _ choices: [EKCalendar]) -> some View {
-        Picker(label, selection: selection) {
-            Text(label.hasPrefix("Work") ? "None" : "Choose…").tag("")
-            if !selection.wrappedValue.isEmpty && !choices.contains(where: { $0.calendarIdentifier == selection.wrappedValue }) {
-                Text("Unavailable").tag(selection.wrappedValue)
+    @ViewBuilder private var server: some View {
+        Form {
+            Section {
+                TextField("Server address", text: $sync.form.address, prompt: Text("http://homebridge.local:8789"))
+                    .autocorrectionDisabled()
+                SecureField("Sync key", text: $sync.form.key, prompt: Text("Paste the key from Homebridge"))
+                if !sync.form.address.isEmpty && (try? sync.form.destination()) == nil {
+                    Text("Use a local IP address or .local hostname with its port, or an HTTPS address.")
+                        .foregroundStyle(.secondary)
+                }
+                if !sync.form.key.isEmpty && sync.form.key.count != 43 {
+                    Text("The sync key should contain 43 characters.").foregroundStyle(.secondary)
+                }
+            } header: {
+                Label("Homebridge", systemImage: "house").font(.headline)
+            } footer: {
+                Text("Copy both values from Calendar & Reminders in Homebridge DashView 1.1 or later. The payload is encrypted and the connection is stored in Keychain.")
             }
-            ForEach(choices, id: \.calendarIdentifier) { item in
-                Text(item.title + " · " + item.source.title).tag(item.calendarIdentifier)
+            Section {
+                Toggle("Open at login", isOn: Binding(get: { sync.loginEnabled }, set: sync.setLogin))
+                    .toggleStyle(.switch)
+                Toggle("Keep Mac awake on external power", isOn: $sync.preventIdle).toggleStyle(.switch)
+                if sync.preventIdle {
+                    Text(sync.powerStatus + " The display can sleep. Closing the lid or choosing Sleep can still pause sync. Uses more energy.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if sync.loginStatus == .requiresApproval {
+                    Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let error = sync.loginError { Text(error).foregroundStyle(.secondary) }
+            } footer: {
+                Text("Closing this window keeps DashView Sync running in the menu bar.")
             }
-        }.disabled(choices.isEmpty)
+            Section {
+                Text("Only selected sources are shared. Up to 200 upcoming event titles and times and 200 open reminder titles are visible to anyone who can see the camera.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private func sources(_ kind: EKEntityType) -> some View {
+        let events = kind == .event
+        let choices = events ? sync.calendars : sync.lists
+        let selected = events ? Set(sync.form.calendars.keys) : sync.form.lists
+        let missing = selected.subtracting(choices.map(\.calendarIdentifier))
+        let allowed = EKEventStore.authorizationStatus(for: kind) == .fullAccess
+        return VStack(spacing: 0) {
+            HStack {
+                Text(events ? "Agenda" : "Reminders").font(.headline)
+                Text("\(selected.count) selected").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if allowed {
+                    Button("Refresh", systemImage: "arrow.clockwise") { sync.refresh() }
+                }
+            }.padding(.horizontal, 20).padding(.vertical, 10)
+            if allowed && choices.count > 6 {
+                TextField("Search by name or account", text: $sync.search).textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(events ? "Visible calendars share one agenda. Hours follow this Mac’s local time. Add another window for days with different hours." :
+                        "Incomplete items from all selected lists appear together in one widget.")
+                        .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if !allowed {
+                        VStack(spacing: 12) {
+                            Image(systemName: events ? "calendar" : "checklist").font(.largeTitle).foregroundStyle(.secondary)
+                            Text(events ? "Choose calendars to share" : "Choose reminder lists to share").font(.headline)
+                            Text("macOS requires full access to read these items. DashView Sync never edits them.")
+                                .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            Button(events ? "Allow Calendar Access…" : "Allow Reminders Access…") {
+                                Task { await sync.allow(kind) }
+                            }.buttonStyle(.borderedProminent)
+                        }.frame(maxWidth: .infinity).padding(24)
+                    } else if choices.isEmpty { Text("No sources available on this Mac.") }
+                    if !missing.isEmpty {
+                        HStack {
+                            Text("\(missing.count) unavailable. Check accounts and permissions.")
+                            Spacer()
+                            Button("Remove unavailable") {
+                                for id in missing { select(id, events, false) }
+                            }
+                        }
+                    }
+                    ForEach(choices.filter { sync.search.isEmpty || ($0.title + " " + $0.source.title)
+                        .localizedCaseInsensitiveContains(sync.search) }, id: \.calendarIdentifier) { item in
+                        let id = item.calendarIdentifier
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Toggle(isOn: Binding(get: { selected.contains(id) }, set: { select(id, events, $0) })) {
+                                    HStack {
+                                        Circle().fill(Color(cgColor: item.cgColor)).frame(width: 9, height: 9)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title).fontWeight(.medium)
+                                            Text(item.source.title).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }.toggleStyle(.checkbox)
+                                Spacer()
+                                if events && selected.contains(id) {
+                                    Button {
+                                        sync.expanded = sync.expanded == id ? nil : id
+                                    } label: {
+                                        HStack {
+                                            Text(sync.form.calendars[id]?.scheduled == true ? "Scheduled" : "Always")
+                                            Image(systemName: sync.expanded == id ? "chevron.up" : "chevron.down")
+                                        }
+                                    }.help("Set visibility for this calendar")
+                                }
+                            }
+                            if events && selected.contains(id) && sync.expanded == id {
+                                Divider()
+                                Schedule(visibility: Binding(get: { sync.form.calendars[id] ?? Visibility() },
+                                    set: { sync.form.calendars[id] = $0 }))
+                            }
+                        }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }.padding(.horizontal, 20).padding(.bottom, 14)
+            }
+        }
+    }
+
+    private func select(_ id: String, _ calendar: Bool, _ enabled: Bool) {
+        if calendar {
+            sync.form.calendars[id] = enabled ? Visibility() : nil
+            if !enabled && sync.expanded == id { sync.expanded = nil }
+        } else if enabled { sync.form.lists.insert(id) }
+        else { sync.form.lists.remove(id) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable().frame(width: 64, height: 64).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Homebridge DashView Sync").font(.title2.bold())
-                    Text("Updates every minute while your Mac is awake.")
-                        .foregroundStyle(.secondary)
+                    .resizable().frame(width: 58, height: 58).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("DashView Sync").font(.title2.bold())
+                    Text("Syncs changes automatically and catches up on wake.").foregroundStyle(.secondary)
                 }
                 Spacer()
                 if sync.busy { ProgressView().controlSize(.small) }
-            }.padding(.horizontal, 18).padding(.top, 10)
-            Form {
-                Section {
-                    TextField("Server", text: $sync.form.address, prompt: Text("http://HOMEBRIDGE-IP:8789"))
-                        .autocorrectionDisabled()
-                    SecureField("Sync key", text: $sync.form.key, prompt: Text("Calendar & Reminders"))
-                } footer: {
-                    Text("Use the address and key from DashView on your trusted network. HTTP is unencrypted.")
-                }
-                Section {
-                    if !sync.calendars.isEmpty || !sync.lists.isEmpty {
-                        picker("Personal calendar", $sync.form.personal, sync.calendars)
-                        picker("Work calendar (optional)", $sync.form.work, sync.calendars)
-                        picker("Reminders list", $sync.form.groceries, sync.lists)
-                    }
-                    Button(sync.calendars.isEmpty ? "Allow Calendar and Reminders Access…" : "Refresh Sources") {
-                        Task { await sync.allow() }
-                    }.disabled(sync.busy)
-                } footer: {
-                    Text("Sends incomplete reminder titles and seven days of event titles and times. Your dashboard hides work events outside work hours.")
-                }
-                Section {
-                    Toggle("Open at login", isOn: Binding(get: { sync.loginEnabled }, set: sync.setLogin))
-                        .toggleStyle(.switch)
-                    if sync.loginStatus == .requiresApproval {
-                        Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                    }
-                    if let error = sync.loginError { Text(error).foregroundStyle(.secondary) }
-                } footer: {
-                    Text("Closing this window keeps Homebridge DashView Sync in the menu bar.")
-                }
-            }.formStyle(.grouped).scrollContentBackground(.hidden)
+            }.padding(.horizontal, 17).padding(.top, 12)
+            Picker("Settings", selection: $sync.tab) {
+                Text("Connection").tag(0)
+                Text("Calendars (\(sync.form.calendars.count))").tag(1)
+                Text("Reminders (\(sync.form.lists.count))").tag(2)
+            }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 20).padding(.vertical, 12)
+                .onChange(of: sync.tab) { sync.search = "" }
+            Group {
+                if sync.tab == 0 { server }
+                else if sync.tab == 1 { sources(.event) }
+                else { sources(.reminder) }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).disabled(sync.busy)
             Divider()
-            HStack {
+            HStack(spacing: 12) {
                 if sync.paired {
                     Button("Disconnect…", role: .destructive) { sync.confirmDisconnect = true }.disabled(sync.busy)
                 }
-                Text(sync.status).font(.callout).foregroundStyle(.secondary)
+                Text(sync.hasChanges && !sync.syncFailed ? "Save to apply your changes." : sync.status)
+                    .font(.callout).foregroundStyle(sync.syncFailed ? Color.red : Color.secondary)
                     .textSelection(.enabled).lineLimit(4).help(sync.status)
                 Spacer()
                 Button("Save & Sync") { Task { await sync.connect() } }
@@ -360,17 +599,17 @@ private struct Connection: View {
                     .disabled(sync.busy || !sync.canConnect)
             }.padding(16)
         }
-        .frame(width: 510, height: 606)
+        .frame(minWidth: 510, minHeight: 510)
         .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-        .tint(Color(red: 0.68, green: 0.08, blue: 0.15))
+        .tint(Color(red: 0.76, green: 0.16, blue: 0.21))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             sync.loginStatus = SMAppService.mainApp.status
         }
         .alert("Disconnect this Mac?", isPresented: $sync.confirmDisconnect) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect", role: .destructive) { sync.disconnect() }
+            Button("Disconnect", role: .destructive) { Task { await sync.disconnect() } }
         } message: {
-            Text("Sync will stop. Reset the key in DashView to clear data on Homebridge.")
+            Text("This removes the saved connection and asks Homebridge to clear the displayed events and reminders. Your originals are unchanged.")
         }
     }
 }

@@ -458,10 +458,17 @@ SECONDS_BAR = (104,1016,880,5)
 def seconds_mask(timestamp):
     _,_,width,height = SECONDS_BAR
     mask = Image.new('L',(width,height+1))  # even height for YUV 4:2:0
-    length = round(width*(timestamp%60)/60)
-    if length:
-        ImageDraw.Draw(mask).rounded_rectangle((0,0,length-1,height-1),height//2,255)
-    return mask
+    # The bar moves only 0.49 px per video frame. Blend the tip at
+    # fractional positions so consecutive frames aren't identical.
+    exact = width*(timestamp%60)/60
+    length = int(exact)
+    def draw(target,n):
+        if n:
+            ImageDraw.Draw(target).rounded_rectangle((0,0,n-1,height-1),height//2,255)
+    draw(mask,length)
+    other = Image.new('L',mask.size)
+    draw(other,min(width,length+1))
+    return Image.blend(mask,other,exact-length)
 
 
 def footer(image,date,theme=DAY):
