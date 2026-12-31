@@ -92,8 +92,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         camera=video.CameraVideo(readings(),scene.DAY)
         self.addCleanup(camera.folder.cleanup)
         _,(x,y,w,h),_=camera.strips[0]
-        masks=b''.join(scene.seconds_mask(3+i/30).tobytes() for i in range(60))
-        encoded=subprocess.check_output(video.camera_command(camera,3),input=masks,timeout=15)
+        # Straddle the last and first rows, where the former two-second
+        # pause occurred. Check the decoded pixels, not just the timestamps.
+        start=camera.strips[0][2]/video.SCROLL_SPEED-1
+        masks=b''.join(video.clock_frame(camera,start+i/30) for i in range(60))
+        encoded=subprocess.check_output(video.camera_command(camera,start),input=masks,timeout=15)
         # Only inspect the moving rows. Exclude the seconds bar and static base.
         pixels=subprocess.check_output([video.FFMPEG,'-v','error','-f','h264','-i','pipe:0',
             '-vf',f'crop={w}:{h}:{x}:{y},format=gray','-f','rawvideo','pipe:1'],input=encoded,timeout=15)
@@ -146,6 +149,37 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     def test_subpixel_motion(self):
         self.assertEqual(len({scene.seconds_mask(10+i/30).tobytes() for i in range(30)}),30)
+
+    def test_progress_and_two_lines(self):
+        track=dict(title='Morning',artist='Example',album='Long album name '*8,
+                   position=50,duration=100,at=10,running=False)
+        with patch.object(scene,'music_line',wraps=scene.music_line) as line:
+            cam=video.CameraVideo(readings(music=track,count=1),scene.DAY,seconds_bar=False)
+        self.addCleanup(cam.folder.cleanup)
+        self.assertEqual([c.args[5] for c in line.call_args_list],['Morning','Example'])
+        self.assertFalse(cam.strips)
+        x,y,w,h=cam.bars[0]['rect']
+        mask=video.progress_mask(cam.bars[0],500)
+        self.assertEqual(mask.getbbox(),(0,0,w//2,h))
+        for col in (0,w//2-1):
+            self.assertEqual([mask.getpixel((col,row)) for row in (0,h//2,h-1)],[0,255,0])
+        frame=video.clock_frame(cam,500)
+        width,height=scene.SECONDS_BAR[2:]
+        packed=Image.frombytes('L',(width,height+1+h+1),frame)
+        self.assertIsNone(packed.crop((0,0,width,height+1)).getbbox())
+        self.assertEqual(packed.crop((0,height+1,w,height+h+2)),mask)
+        snap=Image.open(io.BytesIO(cam.snapshot(1088,1088)))
+        r,g,_=snap.getpixel((x+w//4,y+2))
+        self.assertGreater(r-g,70)
+        encoded=subprocess.check_output(video.camera_command(cam,500),input=frame*3,timeout=15)
+        pixels=subprocess.check_output([video.FFMPEG,'-v','error','-f','h264','-i','pipe:0',
+            '-frames:v','1','-vf',f'crop={w}:{h+1}:{x}:{y},format=rgb24','-f','rawvideo','pipe:1'],
+            input=encoded,timeout=15)
+        rgb=Image.frombytes('RGB',(w,h+1),pixels)
+        r,g,_=rgb.getpixel((w//4,2))
+        self.assertGreater(r-g,70)
+        r,g,_=rgb.getpixel((3*w//4,2))
+        self.assertLess(abs(r-g),40)
 
     async def test_motion(self):
         track=dict(title='🎧 '+'Very long song title '*3,artist='Example',album='Album',

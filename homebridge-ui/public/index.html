@@ -71,7 +71,7 @@
         <small id="hexError" hidden>Enter a six-digit hex colour such as #B42C2C.</small>
       </div>
     </div>
-    <div><span class="label" id="finishLabel">HomeView colour</span><input id="finish" type="hidden">
+    <div><span class="label" id="finishLabel">HomeView background colour</span><input id="finish" type="hidden">
       <div class="group" id="finishes" role="group" aria-labelledby="finishLabel" data-field="finish">
         <button data-value="silver"><span class="metal" style="--hi:#fff;--lo:#9da1a8"></span>Silver</button>
         <button data-value="starlight"><span class="metal" style="--hi:#fff5e4;--lo:#c4ae91"></span>Starlight</button>
@@ -91,7 +91,7 @@
   <section aria-labelledby="nowPlaying">
     <div class="line"><h2 id="nowPlaying"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Now Playing</h2><span class="status" id="pairState"></span></div>
     <div><label for="homeview">HomeView IP address</label>
-      <div class="entry"><input id="homeview" placeholder="192.168.1.25" inputmode="decimal" maxlength="15"><button id="pair">Request PIN</button><button class="danger" id="forget" hidden>Disconnect</button></div>
+      <div class="entry"><input id="homeview" aria-describedby="pairHelp" placeholder="192.168.1.25" inputmode="decimal" maxlength="15"><button id="pair" disabled>Request PIN</button><button class="danger" id="forget" hidden>Disconnect</button></div>
       <div class="actions" id="confirmPin" hidden><input id="pin" autocomplete="off" placeholder="PIN" aria-label="Four-digit PIN" maxlength="4" inputmode="numeric" type="password"><button id="finishPair">Pair HomeView</button><button id="cancel">Cancel</button></div>
       <small id="pairHelp" role="status">Use the local IPv4 address of your HomeView.</small>
     </div>
@@ -100,16 +100,16 @@
     <div class="line"><h2 id="calendar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M8 3v4m8-4v4M3 10h18m-13 5 2.5 2.5L16 13"/></svg>Calendar &amp; Reminders</h2><span class="status" id="syncBadge">Waiting</span></div>
     <div class="duo"><div><label for="agenda">Calendar widget title</label><input id="agenda" maxlength="40" placeholder="Agenda"></div><div><label for="groceries">Reminders widget title</label><input id="groceries" maxlength="40" placeholder="Groceries"></div></div>
     <div class="split"><label for="address">Server address</label>
-      <div class="entry"><input id="address" readonly><button id="copy">Copy</button></div>
+      <div class="entry"><input id="address" readonly placeholder="Checking address…" aria-describedby="syncState"><button id="copy" disabled>Copy</button></div>
       <small>Use this address and your sync key in <a href="https://github.com/jhdyck/homebridge-dashview#calendar--reminders" target="_blank" rel="noopener noreferrer">DashView Sync for Mac</a>. Select calendars, schedules and lists there.</small>
-      <div class="actions"><button id="reveal">Show sync key</button></div>
+      <div class="actions"><button id="reveal" disabled>Show sync key</button></div>
       <div id="secret" hidden class="entry actions"><input id="key" aria-label="Sync key" readonly><button id="copyKey">Copy</button></div>
       <small id="syncState" aria-live="polite"></small>
     </div>
     <details class="split"><summary>Connection settings</summary>
       <label for="syncPort">Sync port</label><input id="syncPort" type="number" min="1024" max="65535" required>
       <small>Use a reachable port on your private network. Save and restart DashView after a port change.</small>
-      <div class="actions"><button id="reset" class="danger">Reset key &amp; clear data</button></div>
+      <div class="actions"><button id="reset" disabled class="danger">Reset key &amp; clear data</button></div>
       <small>Disconnects existing sync clients and removes calendar and reminder data from DashView.</small>
     </details>
   </section>

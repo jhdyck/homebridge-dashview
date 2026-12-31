@@ -31,7 +31,7 @@
           "spaceGrey"
         ],
         "default": "silver",
-        "title": "HomeView Colour"
+        "title": "HomeView background colour"
       },
       "accent": {
         "type": "string",

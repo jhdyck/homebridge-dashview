@@ -6,7 +6,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 from imageio_ffmpeg import get_ffmpeg_exe
 import scene
 
@@ -26,12 +26,25 @@ def elapsed(bar,now):
     return max(0,bar['position']+(now-bar['at'] if bar['running'] else 0))
 
 
-def stamp_bars(image,bars,now,theme):
-    for bar in bars:
-        x,y,w,h = bar['rect']
-        length = min(w,round(w*elapsed(bar,now)/bar['duration']))
-        if length:
-            ImageDraw.Draw(image).rounded_rectangle((x,y,x+length-1,y+h-1),2,theme.accent)
+def progress_mask(bar,now):
+    return scene.bar_mask(bar['rect'],elapsed(bar,now)/bar['duration'])
+
+
+def clock_frame(source,now):
+    # Both progress bars use exactly the same rounded alpha masks in live
+    # video and snapshots. Stack them on the existing tiny raw input.
+    _,_,width,height = scene.SECONDS_BAR
+    enabled = source.options['seconds_bar']
+    if not source.bars:
+        return scene.seconds_mask(now).tobytes() if enabled else bytes(width*(height+1))
+    mask = Image.new('L',(width,height+1+sum(b['rect'][3]+1 for b in source.bars)))
+    if enabled:
+        mask.paste(scene.seconds_mask(now),(0,0))
+    y = height+1
+    for bar in source.bars:
+        mask.paste(progress_mask(bar,now),(0,y))
+        y += bar['rect'][3]+1
+    return mask.tobytes()
 
 
 class CameraVideo:
@@ -67,18 +80,21 @@ class CameraVideo:
     def motion(self,index,distance,now):
         horizontal = index in self.horizontal
         speed = TITLE_SPEED if horizontal else SCROLL_SPEED
-        cycle = SCROLL_HOLD+distance/speed
+        hold = SCROLL_HOLD if horizontal else 0
+        cycle = hold+distance/speed
         phase = (now-(self.scroll_start or now) if horizontal else now)%cycle
-        return speed,cycle,phase
+        return speed,cycle,phase,hold
 
     def snapshot(self,w,h):
         now = time.time()
         image = self.still.copy()
         for i,(path,rect,distance) in enumerate(self.strips):
-            speed,_,phase = self.motion(i,distance,now)
+            speed,_,phase,hold = self.motion(i,distance,now)
             with Image.open(path) as strip:
-                scene.paste_rows(image,rect,strip,max(0,phase-SCROLL_HOLD)*speed)
-        stamp_bars(image,self.bars,now,self.theme)
+                scene.paste_rows(image,rect,strip,max(0,phase-hold)*speed)
+        for bar in self.bars:
+            x,y,bar_width,bar_height = bar["rect"]
+            image.paste(self.theme.accent,(x,y,x+bar_width,y+bar_height+1),progress_mask(bar,now))
         if self.options['seconds_bar']:
             x,y,width,height = scene.SECONDS_BAR
             image.paste(self.theme.accent,(x,y,x+width,y+height+1),scene.seconds_mask(now))
@@ -146,8 +162,8 @@ def camera_command(camera, scroll_time):
         cmd += ['-framerate',rate,'-i',str(path)]
         stream = cmd.count("-i")-1
         horizontal = i in camera.horizontal
-        speed,cycle,phase = camera.motion(i,distance,scroll_time)
-        offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{SCROLL_HOLD})*{speed}"
+        speed,cycle,phase,hold = camera.motion(i,distance,scroll_time)
+        offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{hold})*{speed}"
         source = f"[{stream}:v]format=rgba,loop=loop=-1:size=1:start=0,{stamp},"
         if horizontal:
             edge = "min(1,(W-1-X)/14)"
@@ -175,25 +191,27 @@ def camera_command(camera, scroll_time):
         graph.append(f'[ink{i}][mask{i}]alphamerge[rows{i}]')
         graph.append(f'[{last}][rows{i}]overlay={x}:{y}:shortest=1[page{i}]')
         last = 'page'+str(i)
-    # Animate a small mask, leaving the rest of the frame cached.
-    for i,bar in enumerate(camera.bars):
-        x,y,w,h = bar['rect']
-        start = elapsed(bar,time.time())
-        progress = f"({start:.3f}+T*{int(bar['running'])})/{bar['duration']}"
-        graph.append(f"nullsrc=s={w}x{h+1}:r={rate},format=gray,"
-                     f"geq=lum='255*lt(X,W*{progress})*lt(Y,{h})'[fill{i}]")
-        graph.append(f"color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[red{i}]")
-        graph.append(f"[red{i}][fill{i}]alphamerge[bar{i}]")
-        graph.append(f"[{last}][bar{i}]overlay={x}:{y}:shortest=1[progress{i}]")
-        last = f"progress{i}"
-    x,y,w,h = scene.SECONDS_BAR
-    cmd += ['-f','rawvideo','-pixel_format','gray','-video_size',f'{w}x{h+1}',
+    # Crop individual rounded masks from the shared clock input.
+    rects = [scene.SECONDS_BAR]+[bar['rect'] for bar in camera.bars]
+    width = scene.SECONDS_BAR[2]
+    height = sum(r[3]+1 for r in rects)
+    cmd += ['-f','rawvideo','-pixel_format','gray','-video_size',f'{width}x{height}',
             '-framerate',rate,'-i','pipe:0']
     stream = cmd.count('-i')-1
-    graph.append(f'color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[secondsColor]')
-    graph.append(f'[secondsColor][{stream}:v]alphamerge=shortest=1[sweep]')
-    graph.append(f'[{last}][sweep]overlay={x}:{y}:shortest=1[seconds]')
-    graph.append('[seconds]format=yuv420p,setsar=1[v]')
+    inputs = [f'[clock{i}]' for i in range(len(rects))]
+    if len(inputs)>1:
+        graph.append(f'[{stream}:v]split={len(inputs)}'+''.join(inputs))
+    else:
+        inputs = [f'[{stream}:v]']
+    offset = 0
+    for i,(x,y,w,h) in enumerate(rects):
+        graph.append(f'{inputs[i]}crop={w}:{h+1}:0:{offset}[fill{i}]')
+        graph.append(f"color=c=0x{camera.theme.accent[1:]}:s={w}x{h+1}:r={rate}[red{i}]")
+        graph.append(f"[red{i}][fill{i}]alphamerge=shortest=1[bar{i}]")
+        graph.append(f"[{last}][bar{i}]overlay={x}:{y}:shortest=1[progress{i}]")
+        last = f"progress{i}"
+        offset += h+1
+    graph.append(f'[{last}]format=yuv420p,setsar=1[v]')
     # The first frame is an IDR. Refresh columns progressively after that:
     # a single full refresh can otherwise consume four or five frame periods
     # on the paced HomeKit socket. Keep the opening picture at QP 13,
@@ -230,10 +248,9 @@ async def animated(source):
         deadline = loop.time()
         # The raw input also clocks FFmpeg. Reuse a transparent mask when
         # the bar is hidden so the remaining animations still run at 30 fps.
-        _,_,w,h = scene.SECONDS_BAR
-        blank = None if source.options['seconds_bar'] else bytes(w*(h+1))
+        blank = None if source.bars or source.options['seconds_bar'] else clock_frame(source,0)
         while True:
-            proc.stdin.write(blank if blank is not None else scene.seconds_mask(time.time()).tobytes())
+            proc.stdin.write(blank if blank is not None else clock_frame(source,time.time()))
             await proc.stdin.drain()
             deadline = max(deadline+1/FPS,loop.time())
             await asyncio.sleep(deadline-loop.time())

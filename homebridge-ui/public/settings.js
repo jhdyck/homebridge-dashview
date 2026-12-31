@@ -26,8 +26,32 @@
   delete config.dateName; // Retire the old option on the next settings save.
   const save=()=>homebridge.updatePluginConfig([config]);
   const resize=()=>homebridge.fixScrollHeight();
-  let host='HOMEBRIDGE-IP', available=false, busy=false;
-  function address(){el('address').value='http://'+host+':'+config.syncPort;}
+  let available=false, busy=false, refreshId=0, hosts=[], pairError='';
+  function privateIP(value){
+    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(value) &&
+      value.split('.').length===4 && value.split('.').every(n=>/^(0|[1-9]\d{0,2})$/.test(n) && Number(n)<256);
+  }
+  function address(){
+    // Prefer the LAN host the browser used, especially for Docker.
+    let referrer='';
+    try{referrer=new URL(document.referrer).hostname;}catch{}
+    let host=[referrer,window.location.hostname].find(name=>
+      privateIP(name) || /^[a-z0-9][a-z0-9.-]*\.local$/i.test(name));
+    if(!host){
+      const choices=[...new Set(hosts.filter(privateIP))];
+      host=choices.length===1?choices[0]:'';
+    }
+    const valid=el('syncPort').validity.valid && config.syncPort;
+    el('address').value=host && valid?'http://'+host+':'+config.syncPort:'';
+    el('address').placeholder=!valid?'Enter a valid sync port':available?'Use the Homebridge LAN address':'Save plugin to reveal address';
+    el('copy').disabled=!el('address').value;
+  }
+  function controls(){
+    el('pair').disabled=busy || !available || !privateIP(el('homeview').value.trim());
+    el('finishPair').disabled=busy || !/^\d{4}$/.test(el('pin').value.trim());
+    el('cancel').disabled=el('forget').disabled=busy;
+  }
+  el('pin').oninput=controls;
   function update(){
     const valid=/^#[a-f0-9]{6}$/i.test(el('accent').value) && el('syncPort').validity.valid && el('syncPort').value;
     if(valid){homebridge.enableSaveButton();save();}
@@ -38,14 +62,14 @@
     if(el('hexError').hidden) el('swatch').value=config.accent;
     for(const group of groups) for(const button of group.querySelectorAll('button'))
       button.setAttribute('aria-pressed',String(config[group.dataset.field]===button.dataset.value));
-    resize();
-    address();
+    address();controls();resize();
   }
   for(const field of ['theme','finish','accent','location','homeview','diagnostics','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
     const prop=el(field).type==='checkbox'?'checked':'value';
     el(field)[prop]=config[field];
     el(field).oninput=()=>{
       config[field]=field==='syncPort'?Number(el(field).value):el(field)[prop];
+      if(field==='homeview' && available){pairError='';text('pairHelp',pairPrompt());}
       if(field==='location'){el('cities').hidden=true;text('cityHelp','Choose Find city to verify your location.');}
       update();
     };
@@ -82,51 +106,75 @@
     resize();
   };
 
+  function pairPrompt(){
+    return privateIP(el('homeview').value.trim())?'Request a PIN now. You can save this address after pairing.':
+      'Enter the local IPv4 address of your HomeView to request a PIN.';
+  }
   function display(info){
-    available=!!info.status && !info.status.startsWith('Starting');
-    text('notice',available?'':'Save settings and restart Homebridge. First launch can take several minutes.');
+    const starting=info.status?.startsWith('Starting');
+    const active=!!info.status && !info.beforeStart;
+    available=active && !starting;
+    const setup=starting?'DashView is starting. Request PIN will become available here automatically.':
+      'Save the plugin, restart Homebridge, then reopen these settings to request a PIN. You can enter the IP address now or later.';
+    text('notice',starting?'Preparing DashView. First launch can take several minutes.':
+      'First setup · Choose your city, save and restart Homebridge. Reopen settings to pair HomeView and get your sync key.');
     el('notice').hidden=available;
-    text('pairState',info.pending?'Enter PIN':info.status);
+    text('pairState',info.pending?'Enter PIN':info.status || 'Waiting for setup');
     el('pairState').classList.toggle('online',!!info.paired && !/offline/i.test(info.status));
+    if(!info.pending) el('pin').value='';
     el('confirmPin').hidden=!info.pending;
     el('forget').hidden=!info.paired;
     el('homeview').disabled=!!(info.paired||info.pending);
     el('pair').hidden=!!(info.paired||info.pending);
-    el('pair').disabled=!available;
-    if(info.hosts){
-      let hostname='';
-      try {hostname=new URL(document.referrer).hostname;}catch{}
-      if(!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hostname) && !hostname.endsWith('.local'))
-        hostname=info.hosts[0];
-      host=hostname||host;
-      address();
-      const current=info.connected && info.received && Date.now()-info.received<300000;
-      text('syncBadge',!info.connected?'Offline':current?(info.secure?'Encrypted':'Legacy'):info.received?'Delayed':'Waiting');
-      el('syncBadge').classList.toggle('online',!!current && !!info.secure);
-      text('syncState',!info.connected?'Sync port unavailable. Change the port and restart Homebridge.':
-        info.received?'Last sync '+new Date(info.received).toLocaleString()+(info.secure?'':' · Upgrade your Mac app for encrypted sync.'):'Waiting for DashView Sync');
-    }
+    if(!available || info.pending || info.paired) pairError='';
+    text('pairHelp',!available?setup:info.pending?'Enter the four digits on HomeView within two minutes.':
+      info.paired?'Disconnect to pair another HomeView.':pairError || pairPrompt());
+    controls();
+    if(info.hosts) hosts=info.hosts;
+    address();
+    el('reveal').disabled=el('reset').disabled=!active;
+    if(!active) hideKey();
+    const current=active && info.connected && info.received && Date.now()-info.received<300000;
+    text('syncBadge',!active?'Waiting for setup':!info.connected?'Offline':current?(info.secure?'Encrypted':'Legacy'):info.received?'Delayed':'Waiting');
+    el('syncBadge').classList.toggle('online',!!current && !!info.secure);
+    text('syncState',!active?'Save and restart Homebridge to start sync. Reopen settings to show the sync key.':
+      !info.connected?'Sync port unavailable. Change the port and restart Homebridge.':
+      !el('address').value?'Use your Homebridge LAN address with port '+config.syncPort+'.':
+      info.received?'Last sync '+new Date(info.received).toLocaleString()+(info.secure?'':' · Upgrade your Mac app for encrypted sync.'):'Waiting for DashView Sync');
     resize();
   }
 
   async function refresh(){
     if(busy)return;
-    try{const info=await call('info');if(!busy)display(info);}
-    catch(e){text('notice',e.message);el('notice').hidden=false;el('pair').disabled=true;}
-    resize();
+    const id=++refreshId;
+    try{const info=await call('info');if(id===refreshId)display(info);}
+    catch(e){
+      if(id!==refreshId)return;
+      display({});
+      for(const field of ['notice','pairHelp','syncState']) text(field,e.message);
+    }
   }
 
   for(const [id,action] of [['pair','pair'],['finishPair','finish'],['cancel','cancel'],['forget','forget']]){
     el(id).onclick=async()=>{
-      if(busy)return;
+      if(busy || el(id).disabled)return;
+      ++refreshId;
+      pairError='';
       busy=true;
+      el('homeview').disabled=true;
+      controls();
       text('pairHelp','Contacting HomeView…');
       try{
-        const info=await call(action,{host:el('homeview').value.trim(),pin:el('pin').value.trim()});
+        const info=await call(action,action==='finish'?{pin:el('pin').value.trim()}:
+          action==='pair'?{host:el('homeview').value.trim()}:{});
         display(info);
-        text('pairHelp',info.pending?'Enter the four digits on HomeView within two minutes.':info.paired?'HomeView paired.':'Use the local IPv4 address of your HomeView.');
-      }catch(e){text('pairHelp',e.message);}
-      finally{el('pin').value='';busy=false;resize();}
+      }catch(e){
+        busy=false;
+        pairError=e.message;
+        await refresh();
+        if(available) text('pairHelp',e.message);
+      }
+      finally{el('pin').value='';busy=false;controls();resize();}
     };
   }
   let hideTimer;

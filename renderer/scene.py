@@ -448,7 +448,7 @@ def now_playing(image,box,widget,data=None,status='Current',theme=DAY,scrolls=No
         label(d,tx,cy-18,'Now Playing',30,650,theme.text,width)
         label(d,tx,cy+20,status,26,500,theme.detail,width)
         return
-    lines = [v for v in (data['title'],data.get('album'),data.get('artist')) if v]
+    lines = [v for v in (data['title'],data.get('artist')) if v]
     step = 38 if box==TODAY[4] else min(44,(h-66)//2)//2*2
     for i,line in enumerate(lines):
         center = cy+step*i-step*(len(lines)-1)//2
@@ -466,11 +466,15 @@ SECONDS_BAR = (104,1016,880,5)
 
 
 def seconds_mask(timestamp):
-    _,_,width,height = SECONDS_BAR
+    return bar_mask(SECONDS_BAR,timestamp%60/60)
+
+
+def bar_mask(rect,fraction):
+    _,_,width,height = rect
     mask = Image.new('L',(width,height+1))  # even height for YUV 4:2:0
     # The bar moves only 0.49 px per video frame. Blend the tip at
     # fractional positions so consecutive frames aren't identical.
-    exact = width*(timestamp%60)/60
+    exact = width*min(1,max(0,fraction))
     length = int(exact)
     def draw(target,n):
         if n:

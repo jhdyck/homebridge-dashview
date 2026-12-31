@@ -89,10 +89,11 @@ export class VideoClock {
       // running the next few seconds fast causes presentation clock drift.
       this.margin=Math.max(this.margin,transfer);
     } else {
-      // Preserve the frame grid through small fluctuations. Skip elapsed
-      // ticks after a real interruption instead of replaying a stale clock.
-      const elapsed=(now-this.origin-this.sample)/period;
-      this.sample+=period*(elapsed>=2 ? Math.round(elapsed):1);
+      // A late encoder callback can still be on time for playout. Only
+      // skip ticks if we can't deliver within the existing pacing budget.
+      const delay=now-this.origin-this.sample;
+      const missed=delay>=2*period && delay+transfer>period+this.margin;
+      this.sample+=period*(missed ? Math.round(delay/period):1);
     }
     // Absorb short encoder stalls and recover gradually after an overrun.
     const target=this.origin+this.sample+this.margin;
@@ -142,6 +143,7 @@ class Viewer {
   private clock=new VideoClock();
   private previousFrame=0;
   private maxGap=0;
+  private gaps=0;
   private peakQueued=0;
   private requests=0;
   private receiver='no loss report';
@@ -259,7 +261,7 @@ class Viewer {
 
   get stats() {
     return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback, ${this.receiver}, `+
-      `${this.requests} picture requests, max send gap ${Math.round(this.maxGap)} ms, peak queue ${Math.ceil(this.peakQueued/1024)} KiB`;
+      `${this.requests} picture requests, max send gap ${Math.round(this.maxGap)} ms, ${this.gaps} gaps over 50 ms, peak queue ${Math.ceil(this.peakQueued/1024)} KiB`;
   }
 
   private clearQueue(){
@@ -276,7 +278,11 @@ class Viewer {
     if(!this.frames){
       this.statsAt=now;
       this.info('Camera sending first video frame.');
-    } else this.maxGap=Math.max(this.maxGap,now-this.previousFrame);
+    } else {
+      const gap=now-this.previousFrame;
+      this.maxGap=Math.max(this.maxGap,gap);
+      if(gap>50) this.gaps++;
+    }
     this.previousFrame=now;
     this.frames++;
     if(now-this.statsAt>=30000){
@@ -284,7 +290,7 @@ class Viewer {
       this.info(`Camera delivery ${fps} fps (${this.stats}).`);
       this.lastFrames=this.frames;
       this.statsAt=now;
-      this.maxGap=this.peakQueued=0;
+      this.gaps=this.maxGap=this.peakQueued=0;
     }
     if(now>=this.reportAt){
       const senderInfo=new RtcpSenderInfo({...this.clock.report(now),

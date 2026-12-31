@@ -72,6 +72,10 @@ class Dashboard:
             if events:
                 events = dict(rows=events['rows'][:scene.list_capacity(scene.TODAY[2],True)])
             music,state = player.latest
+            if music:
+                # Album metadata still distinguishes artwork in the player.
+                # A change to that hidden field alone needs no video restart.
+                music = {k:v for k,v in music.items() if k!='album'}
             self.report('player','playerReady' if music else 'playerIdle')
             items,availability = self.feed.read(self.list,now)
             readings = [(None,date,'Current'),(self.city,forecast,status),

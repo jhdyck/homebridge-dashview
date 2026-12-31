@@ -10,13 +10,19 @@ HomeView can alternate between 1280 × 720 and 640 × 360 at 30 fps. Replacing t
 
 ## Timing and compression
 
-- A [masked merge](https://ffmpeg.org/ffmpeg-filters.html#maskedmerge) of neighbouring rows preserves 18 pixels per second at 30 fps without whole-pixel holds. The small weight image expands with nearest-neighbour scaling. Only the list viewport is blended. The horizontal ticker moves one pixel per frame. Lists still intentionally pause for two seconds when looping back.
+- A [masked merge](https://ffmpeg.org/ffmpeg-filters.html#maskedmerge) of neighbouring rows preserves 18 pixels per second at 30 fps without whole-pixel holds. The small weight image expands with nearest-neighbour scaling. Only the list viewport is blended. The horizontal ticker moves one pixel per frame. Lists loop continuously. Long song and artist names hold briefly at the start for readability. Both progress bars share the same rounded masks in snapshots and video.
 - The base is sharpened once. x264 uses zero lookahead, no B frames and progressive refresh. A complete independently decodable picture is needed on joining, recovery or content replacement. Reduced-resolution encoders also send periodic complete pictures. Tiny text and metal texture place unusual demands on compression. Changing the quantizer to 15 with an I/P ratio of 1.26 retains the opening frame quality while moderating the cost of moving rows.
-- The sender frames H.264 according to [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184#section-5.8). Each viewer gets independent keys, sequence numbers, feedback and a bounded send queue. DashView schedules complete pictures and spaces their packets. The initial picture sets the pacing margin so subsequent frames stay on a 30 fps grid from the start. Large IDRs still require time on the network.
+- The sender frames H.264 according to [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184#section-5.8). Each viewer gets independent keys, sequence numbers, feedback and a bounded send queue. DashView schedules complete pictures and spaces their packets. The initial picture sets the pacing margin so subsequent frames stay on a 30 fps grid from the start. Delayed frames that can still meet their scheduled completion time retain their original timestamps. Large IDRs still require time on the network.
 - [RFC 3550](https://www.rfc-editor.org/rfc/rfc3550#section-6.4.1) and the [FFmpeg RTP muxer](https://ffmpeg.org/doxygen/trunk/rtpenc_8c_source.html) informed sender report timing. Each report pairs the wall time with the corresponding 90 kHz clock position. The encrypted compound report includes a random per-session CNAME. DashView sends the first report after the first frame and uses [FFmpeg’s five-second interval](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/rtpenc.c#L580-L586) or the controller minimum, whichever is longer. Feedback remains active throughout. The impact of this change on client presentation needs device testing.
 - Date, schedule and visible weather changes refresh the scene. A scheduled weather refresh has 15 seconds to complete before marking a reading delayed. A failed refresh shows the delay immediately. Changes to hourly metadata or events beyond the visible agenda leave the encoder running. Recovery requests are coalesced. Real Wi-Fi contention, decoder stalls and controller-specific caching require real-device verification.
 
 ## Local test measurements
+
+### 1.1.4
+
+A 125-second encrypted loopback test with scrolling reminders, 18 changes between HD and 640 × 360 requests and 72 snapshot requests delivered 3,752 frames. The receiver measured a median completion interval of 33.34 ms, 34.63 ms at the 99th percentile and 39.30 ms maximum. The longest measured encoder output gap was 71.55 ms. The simulated 20 Mbit/s link with a 64 KiB burst allowance dropped no packets. The run covered steady content. It did not include full content replacements, Wi-Fi or Apple Home playback.
+
+For diagnosis, compare the count of send gaps over 50 ms with the frequency of visible pauses. At 30 fps, regular pauses with no corresponding send gaps warrant a check of the path to the viewing device and the player. At lower frame rates, gaps over 50 ms can be normal.
 
 ### 1.1.3
 

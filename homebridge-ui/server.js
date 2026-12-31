@@ -18,6 +18,10 @@ class Settings extends HomebridgePluginUiServer {
   }
 
   call(action,data) {
+    // Network interfaces exist before DashView has its first configuration.
+    const hosts=action==='info' ? Object.values(networkInterfaces()).flat()
+      .filter(i=>i?.family==='IPv4' && !i.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address))
+      .map(i=>i.address) : undefined;
     return new Promise(resolve=>{
       const socketPath=join(this.homebridgeStoragePath,'dashview','settings.sock');
       const req=request({socketPath,method:'POST',path:'/'+action},res=>{
@@ -26,16 +30,18 @@ class Settings extends HomebridgePluginUiServer {
         res.on('end',()=>{
           try{
             const reply=JSON.parse(body);
-            if(action==='info'){
-              reply.hosts=Object.values(networkInterfaces()).flat()
-                .filter(i=>i.family==='IPv4' && !i.internal).map(i=>i.address);
-            }
+            if(hosts) reply.hosts=hosts;
             resolve(reply);
           }catch{resolve({error:'Unable to read DashView status.'});}
         });
       });
       req.setTimeout(26000,()=>req.destroy());
-      req.on('error',()=>resolve({error:'Save settings and restart Homebridge to enable pairing and sync.'}));
+      req.on('error',err=>{
+        const offline=['ENOENT','ECONNREFUSED'].includes(err.code);
+        if(hosts && offline) return resolve({hosts,beforeStart:true});
+        resolve({error:offline?'Save settings and restart Homebridge to enable pairing and sync.':
+          'Cannot reach DashView. Check the Homebridge log and reopen settings.'});
+      });
       req.end(JSON.stringify(data||{}));
     });
   }

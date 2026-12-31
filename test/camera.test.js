@@ -40,6 +40,17 @@ test('video clock stays aligned across report jitter, timestamp wrap and pauses'
   assert.equal((clock.frame(5500,15,1).timestamp-first.timestamp)>>>0,450000);
 });
 
+test('a late burst inside the sender budget keeps its original presentation times',()=>{
+  const clock=new VideoClock(0);
+  clock.frame(0,30,135);
+  for(const [i,now] of [95,96,100,134,167].entries()){
+    const next=clock.frame(now,30,2);
+    assert.equal(next.timestamp,(i+1)*3000);
+    assert(Math.abs(next.start+2-(135+(i+1)*1000/30))<.01);
+  }
+  assert.equal(clock.frame(600,30,2).timestamp,54000);
+});
+
 test('receiver diagnostics only summarize the matching stream',()=>{
   const rr=Buffer.alloc(32);
   rr.set([129,201,0,7]);
@@ -146,6 +157,21 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const registered=once(api,'registerPlatform');
   register(api);
   assert((await registered).includes('DashView'));
+  const ui=fork(join('homebridge-ui','server.js'),[],{env:{...process.env,HOMEBRIDGE_STORAGE_PATH:root}});
+  t.after(()=>ui.kill());
+  await once(ui,'message');
+  const call=async path=>{
+    ui.send({action:'request',path,requestId:1});
+    const [msg]=await once(ui,'message');
+    assert(msg.payload.success);
+    return msg.payload.data;
+  };
+  const first=await call('/info');
+  assert.equal(first.beforeStart,true);
+  assert(Array.isArray(first.hosts));
+  assert(!('key' in first));
+  assert.match((await call('/pair')).error,/Save settings and restart/);
+  assert.match((await call('/key')).error,/Save settings and restart/);
   const logs=[];
   const plugin=new DashView({...console,info:v=>logs.push(v)},{dateName:true,diagnostics:true,syncBind:'127.0.0.1',syncPort:48789},api);
   t.after(()=>api.emit('shutdown'));
@@ -158,15 +184,6 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const info=accessory.getService(api.hap.Service.AccessoryInformation);
   assert.equal(info.getCharacteristic(api.hap.Characteristic.Name).value,'DashView');
   assert(!info.testCharacteristic(api.hap.Characteristic.ConfiguredName));
-  const ui=fork(join('homebridge-ui','server.js'),[],{env:{...process.env,HOMEBRIDGE_STORAGE_PATH:root}});
-  t.after(()=>ui.kill());
-  await once(ui,'message');
-  const call=async path=>{
-    ui.send({action:'request',path,requestId:1});
-    const [msg]=await once(ui,'message');
-    assert(msg.payload.success);
-    return msg.payload.data;
-  };
   assert.equal((await call('/info')).connected,true);
   const {key}=await call('/key');
   assert(key.length>=30);
