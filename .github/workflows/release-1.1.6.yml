@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.repository == 'jhdyck/homebridge-dashview' && github.event.before == 'd5b7c8e8c6d5fc44e9a185331feb8bb9cd931a62'
+    if: github.repository == 'jhdyck/homebridge-dashview' && github.event.before == '4019464a1ff1ded28d29e7f88bd472cbe30f2db1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           source_file() {
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$1?ref=$SOURCE"
+            gh api "repos/$GH_REPO/contents/$1?ref=$SOURCE" --jq .content | base64 --decode
           }
           archive=DashView-Sync-1.1.1-Mac.zip
           source_file "mac/$archive" > "$archive"
