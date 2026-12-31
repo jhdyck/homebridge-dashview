@@ -61,6 +61,26 @@ function receiverReport(ssrc,highest,lost){
   return rr;
 }
 
+test('116 picture requests in 32 seconds back off without blocking a new loss or viewer',()=>{
+  const feedback=new ReceiverFeedback();
+  const other=new ReceiverFeedback();
+  const accepted=[];
+  for(let i=0;i<116;i++){
+    const now=i*32000/116;
+    assert(!feedback.update(receiverReport(42,100+i,0),42));
+    if(feedback.allowPictureRequest(now)){
+      accepted.push(now);
+      feedback.fullPicture();
+    }
+  }
+  assert.equal(accepted.length,7);
+  assert.equal(accepted[0],0);
+  for(let i=3;i<accepted.length;i++) assert(accepted[i]-accepted[i-1]>=6000);
+  assert(other.allowPictureRequest(32000));
+  assert(!feedback.allowPictureRequest(32000));
+  assert(feedback.allowPictureRequest(33500));
+});
+
 test('only new confirmed loss on this stream requests repair',()=>{
   const feedback=new ReceiverFeedback();
   const rr=receiverReport(42,500,1);

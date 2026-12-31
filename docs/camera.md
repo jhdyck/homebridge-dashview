@@ -18,9 +18,17 @@ HomeView can alternate between 1280 × 720 and 640 × 360 at 30 fps. Replacing t
 
 ## Local test measurements
 
+### 1.1.7
+
+An iPhone running Apple Home showed **No Response** with working snapshots after upgrading to 1.1.6. The sender logged 116 explicit picture requests in 32 seconds and 0.0% reported loss. The smaller slices were the only change to the opening video before feedback. Both layouts decoded locally with VideoToolbox, so the exact point of failure in Apple Home remains unknown. Version 1.1.7 restores the two-slice 1.1.5 encoder settings. With identical synthetic input the first 150 encoded frames matched 1.1.5 byte for byte. The regression test checks the actual slice count across startup, progressive refresh and recovery.
+
+Each viewer's continuous picture requests now back off at 1.5, 3 and then 6 seconds. After 1.5 seconds of quiet, the next request is eligible again. The shared cooldown and confirmed-loss logic still apply. New viewers still get a complete picture immediately.
+
+A 34-second encrypted local test of the installed package sent 116 picture requests spaced 275 ms apart, plus five format changes and 18 snapshot requests. The sender generated seven recovery pictures and the Mac VideoToolbox decoder continued playback. The simulated link dropped zero packets. Seven frame intervals exceeded 100 ms, with a maximum of 146 ms during forced recovery. This simulates the request pattern, not the affected iPhone's playback.
+
 ### 1.1.6
 
-The native encoder limits an H.264 slice to six rows of 16-pixel macroblocks. Losing a fragment can still invalidate that slice. A decoder that accepts the remaining slices can recover more of the frame. In a synthetic scrolling grocery list, removing a slice from the upper half of frame 35 produced up to 1,986 visibly different pixels with two slices and 927 with twelve. The comparison counts luma differences of at least 35 against the corresponding undamaged decode. This is one example, and decoders vary. The twelve-slice sample added about 3% in encoded bytes and increased the packet count. Halving the progressive refresh interval instead added about 51% in encoded bytes in this example.
+The 1.1.6 native encoder limited an H.264 slice to six rows of 16-pixel macroblocks. Losing a fragment can still invalidate that slice. A decoder that accepts the remaining slices can recover more of the frame. In a synthetic scrolling grocery list, removing a slice from the upper half of frame 35 produced up to 1,986 visibly different pixels with two slices and 927 with twelve. The comparison counts luma differences of at least 35 against the corresponding undamaged decode. This is one example, and decoders vary. The twelve-slice sample added about 3% in encoded bytes and increased the packet count. Halving the progressive refresh interval instead added about 51% in encoded bytes in this example.
 
 For native streams, DashView checks the signed cumulative loss counter in [RTCP reports](https://www.rfc-editor.org/rfc/rfc3550#section-6.4.1). If the count has increased and remains elevated on the next advancing report, it requests a new independently decodable picture. It ignores duplicates and older reports, waits for two quiet reports before rearming and limits automatic recovery to once per six seconds across viewers. Direct picture requests still work. Requests arriving during the 1.5-second cooldown share one pending refresh, which a new full picture cancels. A recovery picture can briefly interrupt motion. Without usable feedback, the normal progressive refresh continues.
 

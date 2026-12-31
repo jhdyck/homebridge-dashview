@@ -139,7 +139,22 @@ export class ReceiverFeedback {
   private missing=false;
   private clean=2;
   private repaired=false;
+  private lastRequest=-Infinity;
+  private nextRetry=0;
+  private retryDelay=1500;
   summary='no loss report';
+
+  // Repeated PLIs can mean a decoder cannot use even an intact IDR.
+  // Back off per viewer so it cannot continually restart the shared
+  // encoder. A quiet interval rearms normal recovery immediately.
+  allowPictureRequest(now:number){
+    const fresh=now-this.lastRequest>=1500;
+    this.lastRequest=now;
+    if(!fresh && now<this.nextRetry) return false;
+    this.retryDelay=fresh?1500:Math.min(6000,this.retryDelay*2);
+    this.nextRetry=now+this.retryDelay;
+    return true;
+  }
 
   update(packet:Buffer,ssrc:number){
     const report=receiverReport(packet,ssrc);
@@ -229,7 +244,8 @@ class Viewer {
         const explicit=requestsPicture(report,this.ssrc);
         if(this.frames && !this.scaling && (explicit || loss)){
           if(explicit) this.requests++;
-          requestPicture(!explicit);
+          if(explicit && this.receiver.allowPictureRequest(performance.now())) requestPicture(false);
+          else if(loss) requestPicture(true);
         }
         if(!this.feedback) this.info('Camera received controller feedback.');
         this.feedback=true;

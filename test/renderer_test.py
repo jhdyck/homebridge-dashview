@@ -133,6 +133,23 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(max(changes[30:90]),min(moving)*0.15)
         self.assertLess(max(changes),w*h*12)
 
+    def test_native_homekit_slice_layout(self):
+        # A general-purpose decoder also plays the incompatible 1.1.6
+        # layout. Inspect the wire format of opening and recovery IDRs,
+        # ordinary frames and the progressive refresh boundary.
+        camera=video.CameraVideo(readings(),scene.DAY)
+        self.addCleanup(camera.folder.cleanup)
+        for start,count in [(3,video.GOP+2),(8,2)]:
+            masks=b''.join(video.clock_frame(camera,start+i/30) for i in range(count))
+            raw=subprocess.check_output(video.camera_command(camera,start),input=masks,timeout=15)
+            frames=raw.split(bytes.fromhex('0000000109'))[1:]
+            self.assertEqual(len(frames),count)
+            for i,frame in enumerate(frames):
+                types=[nal[0]&31 for nal in re.split(b'\x00\x00\x01',frame)[1:] if nal]
+                if i==0:
+                    self.assertEqual(types[:2],[7,8])
+                self.assertEqual([t for t in types if 1<=t<=5],[5,5] if i==0 else [1,1])
+
     def test_damaged_slice_clears_at_recovery_picture(self):
         camera=video.CameraVideo(readings(),scene.DAY)
         self.addCleanup(camera.folder.cleanup)
@@ -152,8 +169,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         # Leave neighbouring slices and the other frames intact.
         frame=frames[12]
         starts=[m.start() for m in re.finditer(b'\x00\x00\x01[\x41\x61]',frame)]
-        self.assertGreaterEqual(len(starts),12)
-        frames[12]=frame[:starts[4]]+frame[starts[5]:]
+        self.assertEqual(len(starts),2)
+        frames[12]=frame[:starts[0]]+frame[starts[1]:]
         damaged=bytes.fromhex('0000000109').join(frames)
         clean=decode(before+after)
         repaired=decode(damaged+after)
