@@ -31,8 +31,7 @@ def progress_mask(bar,now):
 
 
 def clock_frame(source,now):
-    # Both progress bars use exactly the same rounded alpha masks in live
-    # video and snapshots. Stack them on the existing tiny raw input.
+    # Stack both live progress masks on the existing small clock input.
     _,_,width,height = scene.SECONDS_BAR
     enabled = source.options['seconds_bar']
     if not source.bars:
@@ -73,6 +72,11 @@ class CameraVideo:
             if strip.width>rect[2]:
                 self.horizontal.add(index)
                 distance = strip.width-rect[2]
+            else:
+                # The live base is already on disk without the moving rows.
+                # Paint the first page once for stills, while the strip is
+                # in memory. Even a 200-item list needs no PNG reads later.
+                scene.paste_rows(self.still,rect,strip)
             self.strips.append((path,rect,distance))
         if fade:
             transition(self,readings)
@@ -80,24 +84,24 @@ class CameraVideo:
     def motion(self,index,distance,now):
         horizontal = index in self.horizontal
         speed = TITLE_SPEED if horizontal else SCROLL_SPEED
-        hold = SCROLL_HOLD if horizontal else 0
-        cycle = hold+distance/speed
+        cycle = SCROLL_HOLD+distance/speed
         phase = (now-(self.scroll_start or now) if horizontal else now)%cycle
-        return speed,cycle,phase,hold
+        return speed,cycle,phase
 
     def snapshot(self,w,h):
         now = time.time()
         image = self.still.copy()
         for i,(path,rect,distance) in enumerate(self.strips):
-            speed,_,phase,hold = self.motion(i,distance,now)
+            if i not in self.horizontal:
+                continue
+            speed,_,phase = self.motion(i,distance,now)
             with Image.open(path) as strip:
-                scene.paste_rows(image,rect,strip,max(0,phase-hold)*speed)
+                scene.paste_rows(image,rect,strip,max(0,phase-SCROLL_HOLD)*speed)
         for bar in self.bars:
             x,y,bar_width,bar_height = bar["rect"]
             image.paste(self.theme.accent,(x,y,x+bar_width,y+bar_height+1),progress_mask(bar,now))
-        if self.options['seconds_bar']:
-            x,y,width,height = scene.SECONDS_BAR
-            image.paste(self.theme.accent,(x,y,x+width,y+height+1),scene.seconds_mask(now))
+        # Keep the neutral track painted by the footer when enabled.
+        # Only the live clock input adds the moving seconds fill.
         # Home crops its own tiles. Never bake a 16:9 or 4:3 matte into a JPEG.
         edge = min(w,h,image.width)
         if edge != image.width:
@@ -162,8 +166,8 @@ def camera_command(camera, scroll_time):
         cmd += ['-framerate',rate,'-i',str(path)]
         stream = cmd.count("-i")-1
         horizontal = i in camera.horizontal
-        speed,cycle,phase,hold = camera.motion(i,distance,scroll_time)
-        offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{hold})*{speed}"
+        speed,cycle,phase = camera.motion(i,distance,scroll_time)
+        offset = f"max(0,mod(t+{phase:.9f},{cycle:.9f})-{SCROLL_HOLD})*{speed}"
         source = f"[{stream}:v]format=rgba,loop=loop=-1:size=1:start=0,{stamp},"
         if horizontal:
             edge = "min(1,(W-1-X)/14)"

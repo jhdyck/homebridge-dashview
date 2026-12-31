@@ -72,39 +72,64 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                         self.assertLess(len(frame),60000)
         camera.folder.cleanup()
 
-    def test_snapshot_is_square_and_uses_live_animation(self):
-        camera = video.CameraVideo(readings(),scene.DAY)
+    def test_snapshots_keep_first_page_and_neutral_seconds_track(self):
+        data=readings()
+        data[3][1]['rows']=[f'Item {i}' for i in range(200)]
+        camera=video.CameraVideo(data,scene.DAY)
         self.addCleanup(camera.folder.cleanup)
+        video.camera_command(camera,10)
         with patch.object(video.time,'time',return_value=30):
             for size in ((640,360),(320,240),(360,640),(1920,1080),(4096,4096)):
                 image=Image.open(io.BytesIO(camera.snapshot(*size)))
                 edge=min(1088,*size)
                 self.assertEqual(image.size,(edge,edge))
                 self.assertGreater(min(image.getpixel((1,edge//2))),50)
-            mid=Image.open(io.BytesIO(camera.snapshot(1088,1088)))
-            self.assertGreater(mid.getpixel((300,1018))[0]-mid.getpixel((300,1018))[1],70)
-        with patch.object(video.time,'time',return_value=33):
-            later=Image.open(io.BytesIO(camera.snapshot(1088,1088)))
-        box=(630,230,880,460)
-        self.assertNotEqual(mid.crop(box),later.crop(box))
+            mid=camera.snapshot(1088,1088)
+        with patch.object(video.time,'time',return_value=59.9), patch.object(video.Image,'open',side_effect=AssertionError):
+            self.assertEqual(mid,camera.snapshot(1088,1088))
+        self.assertEqual(camera.scroll_start,10)
+        self.assertNotEqual(video.clock_frame(camera,30),video.clock_frame(camera,59.9))
+        # Reconstruct the opening crop independently from the live layers.
+        path,rect,_=camera.strips[0]
+        with Image.open(camera.source) as base, Image.open(path) as strip:
+            scene.paste_rows(base,rect,strip,0)
+            expected=io.BytesIO()
+            base.save(expected,'JPEG',quality=93,subsampling=0)
+            self.assertEqual(mid,expected.getvalue())
+        for night in (0,1):
+            theme=scene.palette(night)
+            on=video.CameraVideo(readings(count=1),theme)
+            off=video.CameraVideo(readings(count=1),theme,seconds_bar=False)
+            for cam in (on,off):
+                self.addCleanup(cam.folder.cleanup)
+            enabled=Image.open(io.BytesIO(on.snapshot(1088,1088)))
+            hidden=Image.open(io.BytesIO(off.snapshot(1088,1088)))
+            for x in (120,540,960):
+                rgb=enabled.getpixel((x,1018))
+                self.assertLess(max(rgb)-min(rgb),16)
+                self.assertNotEqual(rgb,hidden.getpixel((x,1018)))
+            self.assertFalse(any(video.clock_frame(off,45)))
 
     def test_scroll_interpolation_survives_h264(self):
         camera=video.CameraVideo(readings(),scene.DAY)
         self.addCleanup(camera.folder.cleanup)
         _,(x,y,w,h),_=camera.strips[0]
-        # Straddle the last and first rows, where the former two-second
-        # pause occurred. Check the decoded pixels, not just the timestamps.
-        start=camera.strips[0][2]/video.SCROLL_SPEED-1
-        masks=b''.join(video.clock_frame(camera,start+i/30) for i in range(60))
+        # Decode a second of scrolling, two seconds at the top and a
+        # second of resumed motion. Include the loop boundary itself.
+        start=2+camera.strips[0][2]/video.SCROLL_SPEED-1
+        masks=b''.join(video.clock_frame(camera,start+i/30) for i in range(120))
         encoded=subprocess.check_output(video.camera_command(camera,start),input=masks,timeout=15)
         # Only inspect the moving rows. Exclude the seconds bar and static base.
         pixels=subprocess.check_output([video.FFMPEG,'-v','error','-f','h264','-i','pipe:0',
             '-vf',f'crop={w}:{h}:{x}:{y},format=gray','-f','rawvideo','pipe:1'],input=encoded,timeout=15)
-        self.assertEqual(len(pixels),60*w*h)
+        self.assertEqual(len(pixels),120*w*h)
         frames=[Image.frombytes('L',(w,h),pixels[n:n+w*h]) for n in range(0,len(pixels),w*h)]
         from PIL import ImageChops
         changes=[sum(i*v for i,v in enumerate(ImageChops.difference(a,b).histogram())) for a,b in zip(frames,frames[1:])]
-        self.assertGreater(min(changes),max(changes)*0.35)
+        moving=changes[:30]+changes[90:]
+        self.assertGreater(min(moving),max(moving)*0.35)
+        # Allow minor compression noise in the stationary crop.
+        self.assertLess(max(changes[30:90]),min(moving)*0.15)
         self.assertLess(max(changes),w*h*12)
 
     def test_colour(self):
