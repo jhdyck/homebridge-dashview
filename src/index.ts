@@ -40,7 +40,7 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.5');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.6');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log,this.config.diagnostics===true);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
@@ -104,7 +104,7 @@ export class DashView {
         msg=>this.diagnostic(msg));
       const [python,place]=await Promise.all([setup(this.root,msg=>this.log.info(msg),this.abort.signal),this.location()]);
       if(this.abort.signal.aborted) return;
-      this.diagnostic(`DashView 1.1.5, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock.`);
+      this.diagnostic(`DashView 1.1.6, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock.`);
       const worker=new Worker(python,{
         root:this.root,...place,diagnostics:c.diagnostics===true,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
         finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',

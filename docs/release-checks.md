@@ -11,6 +11,12 @@ This is a maintainer checklist. DashView has not applied for certification. The 
 5. Review diagnostic output with fabricated calendar, list and media data. Inspect normal, debug and error paths for personal information. Keep raw FFmpeg stderr and pairing data out of logs. Document the pinned renderer bootstrap, network listeners, third-party packages, temporary images and separate Mac binaries for the human reviewer.
 6. Push the matching source to the public, unarchived, MIT-licensed repository. Keep Issues enabled, all features free, and published versions current. Publish the tested stable npm tarball, check the registry integrity and publish GitHub release notes tied to the same commit. Check the listing in Homebridge.
 
+## Local evidence for 1.1.6
+
+- The Homebridge suite passed on Apple silicon with Node 22.24.0, 24.24.0 and 26.15.1 and Homebridge 2.6.0. Swift interoperability ran on Node 24. All 14 renderer tests passed, including recovery after a missing H.264 slice.
+- The [camera notes](camera.md) record the loss simulation and the 65-second encrypted stream test. The runtime npm audit reported no known vulnerabilities. The unchanged Mac 1.1.1 ZIP passed its checksum and archive integrity checks.
+- Real-device playback after loss, Linux and low-power ARM validation and independent Homebridge review remain outstanding.
+
 ## Local evidence for 1.1.2
 
 - Package preflight checks the platform schema, metadata, supported engines, dependencies, lifecycle scripts and a distribution allowlist. Homebridge loads the platform in the integration test.

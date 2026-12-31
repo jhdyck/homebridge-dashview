@@ -16,7 +16,7 @@ import {REQUIRED_VIDEO_RESOLUTIONS} from '../node_modules/@homebridge/hap-nodejs
 import {HomebridgeAPI} from '../node_modules/homebridge/dist/api.js';
 import register,{DashView} from '../dist/index.js';
 import {candidates,select} from '../dist/location.js';
-import {Camera,VideoClock,payloads,requestsPicture,receiverStats} from '../dist/camera.js';
+import {Camera,VideoClock,payloads,requestsPicture,ReceiverFeedback} from '../dist/camera.js';
 
 const root=resolve('.local/hb');
 mkdirSync(root,{recursive:true});
@@ -51,15 +51,44 @@ test('a late burst inside the sender budget keeps its original presentation time
   assert.equal(clock.frame(600,30,2).timestamp,54000);
 });
 
-test('receiver diagnostics only summarize the matching stream',()=>{
+function receiverReport(ssrc,highest,lost){
   const rr=Buffer.alloc(32);
   rr.set([129,201,0,7]);
-  rr.writeUInt32BE(42,8);
-  rr[12]=16;
+  rr.writeUInt32BE(ssrc,8);
+  rr.writeIntBE(lost,13,3);
+  rr.writeUInt32BE(highest,16);
   rr.writeUInt32BE(180,20);
-  assert.equal(receiverStats(rr,42),'receiver loss 6.3%, jitter 2.0 ms');
-  assert.equal(receiverStats(rr,43),undefined);
-  assert.equal(receiverStats(rr.subarray(0,20),42),undefined);
+  return rr;
+}
+
+test('only new confirmed loss on this stream requests repair',()=>{
+  const feedback=new ReceiverFeedback();
+  const rr=receiverReport(42,500,1);
+  rr[12]=16;
+  assert.equal(feedback.update(rr,43),false);
+  assert.equal(feedback.update(rr.subarray(0,20),42),false);
+  assert.equal(feedback.summary,'no loss report');
+  assert.equal(feedback.update(rr,42),false);
+  assert.equal(feedback.summary,'receiver loss 6.3%, jitter 2.0 ms');
+  const report=(highest,lost)=>feedback.update(receiverReport(42,highest,lost),42);
+  assert(!report(500,1)); // duplicate
+  assert(!report(499,1)); // reordered
+  assert(!report(550,0)); // delayed packet arrived
+  assert(!report(600,1));
+  assert(report(650,1)); // even when loss rounds to zero percent
+  assert(!report(700,2));
+  assert(!report(750,3));
+  assert(!report(800,3)); // same burst
+  assert(!report(850,3));
+  assert(!report(900,4));
+  assert(report(950,4));
+  assert(!report(1000,5));
+  feedback.fullPicture();
+  assert(!report(1050,5)); // new picture already sent
+  const wrap=new ReceiverFeedback();
+  assert(!wrap.update(receiverReport(42,0xfffffff0,-1),42));
+  assert(!wrap.update(receiverReport(42,4,0),42));
+  assert(wrap.update(receiverReport(42,15,0),42));
 });
 
 test('only simultaneous identical snapshots share work and diagnostics start off',async()=>{
@@ -291,6 +320,24 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   const frame=await Promise.race([recovered,sleep(3000,undefined,{ref:false})]);
   assert(frame,'No IDR after picture loss');
   assert([...payloads(frame,1200)].some(({data})=>(data[0]&31)===28 && (data[1]&31)===5));
+  // Simulate a controller that reports a missing packet without PLI.
+  // Send during the cooldown to check that one recovery survives it.
+  const repair=once(cam.worker,'repair',{signal:AbortSignal.timeout(4000)});
+  function onRepair(data,key){
+    if(!key) return;
+    cam.worker.off('frame',onRepair);
+    cam.worker.emit('repair',data);
+  }
+  cam.worker.on('frame',onRepair);
+  for(const highest of [1500,1600,1700]){
+    const rr=receiverReport(response.video.ssrc,highest,1);
+    feedback.send(rtcp.encrypt(rr),response.video.port,'127.0.0.1');
+    await sleep(30);
+  }
+  const [repaired]=await repair;
+  assert([...payloads(repaired,1200)].some(({data})=>(data[0]&31)===28 && (data[1]&31)===5));
+  assert.equal(logs.filter(line=>line.includes('confirmed packet loss')).length,1);
+  await sleep(250);
   stamps.length=0;
   const originalSend=viewer.send.bind(viewer);
   viewer.send=data=>{if(converted.length<5)converted.push(data);originalSend(data);};

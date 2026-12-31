@@ -110,7 +110,7 @@ export class VideoClock {
   }
 }
 
-export function receiverStats(packet:Buffer,ssrc:number){
+function receiverReport(packet:Buffer,ssrc:number){
   for(let offset=0;offset+4<=packet.length;){
     const size=4*(packet.readUInt16BE(offset+2)+1);
     if(packet[offset]>>6!==2 || offset+size>packet.length) break;
@@ -121,11 +121,49 @@ export function receiverStats(packet:Buffer,ssrc:number){
         if(packet.readUInt32BE(pos)===ssrc){
           const loss=(packet[pos+4]*100/256).toFixed(1);
           const jitter=(packet.readUInt32BE(pos+12)/90).toFixed(1);
-          return `receiver loss ${loss}%, jitter ${jitter} ms`;
+          return {summary:`receiver loss ${loss}%, jitter ${jitter} ms`,
+            lost:packet.readIntBE(pos+5,3),highest:packet.readUInt32BE(pos+8)};
         }
       }
     }
     offset+=size;
+  }
+}
+
+// RFC 3550 §6.4.1. The fraction can round down to zero for a single
+// missing packet. Compare signed cumulative totals across fresh reports.
+// Wait for the next report to distinguish a gap from delayed packets.
+export class ReceiverFeedback {
+  private highest?:number;
+  private lost=0;
+  private missing=false;
+  private clean=2;
+  private repaired=false;
+  summary='no loss report';
+
+  update(packet:Buffer,ssrc:number){
+    const report=receiverReport(packet,ssrc);
+    if(!report) return false;
+    const {highest,lost,summary}=report;
+    if(this.highest!==undefined){
+      const advance=(highest-this.highest)>>>0;
+      if(!advance || advance>=0x80000000) return false;
+    }
+    this.highest=highest;
+    this.summary=summary;
+    const confirmed=this.missing && lost>=this.lost;
+    this.missing=lost>this.lost;
+    this.lost=lost;
+    // Never keep sending large recovery pictures into sustained loss.
+    this.clean=this.missing?0:this.clean+1;
+    if(this.clean>=2) this.repaired=false;
+    if(!confirmed || this.repaired) return false;
+    this.repaired=true;
+    return true;
+  }
+
+  fullPicture(){
+    this.missing=false;
   }
 }
 
@@ -146,7 +184,7 @@ class Viewer {
   private gaps=0;
   private peakQueued=0;
   private requests=0;
-  private receiver='no loss report';
+  private receiver=new ReceiverFeedback();
   private statsAt=0;
   private lastFrames=1;
   private packetCount = 0;
@@ -169,7 +207,7 @@ class Viewer {
   video?:VideoInfo;
 
   constructor(readonly request:PrepareStreamRequest, private fail:(reason:string)=>void, private info:(message:string)=>void,
-    requestPicture:()=>void) {
+    requestPicture:(implicit:boolean)=>void) {
     const type=request.addressVersion==='ipv6'?'udp6':'udp4';
     this.socket=createSocket(type);
     // Reserve a distinct local return port for HomeKit. No audio is captured or sent.
@@ -187,10 +225,11 @@ class Viewer {
       try {
         if(new SocketAddress({family,address:remote.address}).address!==peer) return;
         const report=this.rtcp.decrypt(packet);
-        this.receiver=receiverStats(report,this.ssrc)??this.receiver;
-        if(this.frames && !this.scaling && requestsPicture(report,this.ssrc)){
-          this.requests++;
-          requestPicture();
+        const loss=this.receiver.update(report,this.ssrc);
+        const explicit=requestsPicture(report,this.ssrc);
+        if(this.frames && !this.scaling && (explicit || loss)){
+          if(explicit) this.requests++;
+          requestPicture(!explicit);
         }
         if(!this.feedback) this.info('Camera received controller feedback.');
         this.feedback=true;
@@ -251,6 +290,7 @@ class Viewer {
 
   frame(data:Buffer,keyframe:boolean) {
     if(!this.video || (this.waiting && !keyframe)) return;
+    if(keyframe) this.receiver.fullPicture();
     this.waiting=false;
     if (!this.scaling) this.send(data);
     else if (this.scaling.stdin.writableLength>2*1024*1024) this.fail('video conversion stalled');
@@ -260,7 +300,7 @@ class Viewer {
   get edge() { return this.scaling?Math.min(1088,this.video!.width,this.video!.height):1088; }
 
   get stats() {
-    return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback, ${this.receiver}, `+
+    return `${this.frames} frames, ${this.feedback?'received':'no'} controller feedback, ${this.receiver.summary}, `+
       `${this.requests} picture requests, max send gap ${Math.round(this.maxGap)} ms, ${this.gaps} gaps over 50 ms, peak queue ${Math.ceil(this.peakQueued/1024)} KiB`;
   }
 
@@ -374,13 +414,36 @@ export class Camera implements CameraStreamingDelegate {
   private live=false;
   private lastPicture=-Infinity;
 
-  private requestPicture(joining=false){
+  private lastRepair=-Infinity;
+  private recovery?:NodeJS.Timeout;
+
+  private cancelRecovery(){
+    clearTimeout(this.recovery);
+    this.recovery=undefined;
+  }
+
+  private requestPicture(joining=false,implicit=false){
     // A new decoder needs an IDR immediately. Coalesce repeated loss
     // reports from both viewers while an IDR is still on its way.
-    if(!this.live || !this.worker || (!joining && performance.now()-this.lastPicture<1500)) return;
-    this.lastPicture=performance.now();
+    if(!this.live || !this.worker) return;
+    const now=performance.now();
+    if(implicit && now-this.lastRepair<6000) return;
+    const wait=this.lastPicture+1500-now;
+    if(!joining && wait>0){
+      // The opening picture itself can be damaged. Keep one pending
+      // request instead of ignoring feedback during the cooldown.
+      this.recovery??=setTimeout(()=>{
+        this.recovery=undefined;
+        this.requestPicture(false,implicit);
+      },Math.ceil(wait));
+      return;
+    }
+    this.cancelRecovery();
+    this.lastPicture=now;
+    if(implicit) this.lastRepair=now;
     const worker=this.worker;
-    this.info(joining?'Preparing a full frame for a new format or viewer.':'Recovering a picture after receiver feedback.');
+    this.info(joining?'Preparing a full frame for a new format or viewer.':
+      implicit?'Recovering a picture after confirmed packet loss.':'Recovering a picture after receiver feedback.');
     worker.request('keyframe').catch(()=>{
       if(this.worker!==worker || !this.live) return;
       this.log.warn('Dashboard renderer could not refresh video.');
@@ -398,7 +461,10 @@ export class Camera implements CameraStreamingDelegate {
   attach(worker:Worker){
     this.worker=worker;
     worker.on('frame',(data,key)=>{
-      if(key) this.lastPicture=performance.now();
+      if(key){
+        this.cancelRecovery();
+        this.lastPicture=performance.now();
+      }
       for(const viewer of this.viewers.values()) viewer.frame(data,key);
     });
     worker.on('streamError',()=>{
@@ -447,7 +513,7 @@ export class Camera implements CameraStreamingDelegate {
       this.stop(id);
       if(prepared) this.forceStop(id); else cb(Error('Could not open camera transport'));
     };
-    const viewer=new Viewer(req,fail,message=>this.info(message),()=>this.requestPicture());
+    const viewer=new Viewer(req,fail,message=>this.info(message),implicit=>this.requestPicture(false,implicit));
     this.viewers.set(id,viewer);
     let listening=0;
     const ready=()=>{
@@ -502,6 +568,8 @@ export class Camera implements CameraStreamingDelegate {
     this.viewers.delete(id);
     if(this.live && !Array.from(this.viewers.values()).some(v=>v.video)){
       this.live=false;
+      this.cancelRecovery();
+      this.lastRepair=-Infinity;
       this.worker?.request('stop').catch(()=>{});
     }
   }

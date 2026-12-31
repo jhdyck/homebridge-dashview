@@ -220,11 +220,14 @@ def camera_command(camera, scroll_time):
     # a single full refresh can otherwise consume four or five frame periods
     # on the paced HomeKit socket. Keep the opening picture at QP 13,
     # spending slightly fewer bits on moving regions after it.
+    # Bound each slice to six 16-pixel macroblock rows (1088/16 * 6).
+    # A missing fragment then costs a smaller part of a moving list on
+    # decoders which can still display the surviving slices.
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
             '-profile:v','high','-bf','0','-g',str(GOP),'-qp','15','-colorspace','bt709',
             '-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
-            '-x264-params','aud=1:repeat-headers=1:intra-refresh=1:ref=1:ipratio=1.26:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
+            '-x264-params','aud=1:repeat-headers=1:intra-refresh=1:slice-max-mbs=408:ref=1:ipratio=1.26:chroma-qp-offset=-3:scenecut=0:rc-lookahead=0:force-cfr=1']
     return cmd+['-flush_packets','1','-f','h264','pipe:1']
 
 

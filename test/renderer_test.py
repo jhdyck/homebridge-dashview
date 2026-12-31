@@ -3,6 +3,7 @@ import asyncio
 from contextlib import aclosing
 import hashlib
 import io
+import re
 from pathlib import Path
 import sys
 import time
@@ -131,6 +132,35 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         # Allow minor compression noise in the stationary crop.
         self.assertLess(max(changes[30:90]),min(moving)*0.15)
         self.assertLess(max(changes),w*h*12)
+
+    def test_damaged_slice_clears_at_recovery_picture(self):
+        camera=video.CameraVideo(readings(),scene.DAY)
+        self.addCleanup(camera.folder.cleanup)
+        _,(x,y,w,h),_=camera.strips[0]
+        def segment(start,count):
+            masks=b''.join(video.clock_frame(camera,start+i/30) for i in range(count))
+            return subprocess.check_output(video.camera_command(camera,start),input=masks,timeout=15)
+        def decode(raw):
+            return subprocess.check_output([video.FFMPEG,'-v','quiet','-threads','1',
+                '-f','h264','-i','pipe:0','-vf',f'crop={w}:{h}:{x}:{y},format=gray',
+                '-f','rawvideo','pipe:1'],input=raw,timeout=15)
+        before=segment(3,30)
+        after=segment(4,10)
+        frames=before.split(bytes.fromhex('0000000109'))
+        self.assertEqual(len(frames),31)
+        # A missing FU-A fragment makes its containing slice unusable.
+        # Leave neighbouring slices and the other frames intact.
+        frame=frames[12]
+        starts=[m.start() for m in re.finditer(b'\x00\x00\x01[\x41\x61]',frame)]
+        self.assertGreaterEqual(len(starts),12)
+        frames[12]=frame[:starts[4]]+frame[starts[5]:]
+        damaged=bytes.fromhex('0000000109').join(frames)
+        clean=decode(before+after)
+        repaired=decode(damaged+after)
+        self.assertEqual(len(clean),40*w*h)
+        self.assertEqual(len(repaired),len(clean))
+        self.assertNotEqual(repaired[:30*w*h],clean[:30*w*h])
+        self.assertEqual(repaired[30*w*h:],clean[30*w*h:])
 
     def test_colour(self):
         self.assertNotEqual(icon('⏰',29).tobytes(),icon('🧠',29).tobytes())

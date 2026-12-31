@@ -18,6 +18,14 @@ HomeView can alternate between 1280 × 720 and 640 × 360 at 30 fps. Replacing t
 
 ## Local test measurements
 
+### 1.1.6
+
+The native encoder limits an H.264 slice to six rows of 16-pixel macroblocks. Losing a fragment can still invalidate that slice. A decoder that accepts the remaining slices can recover more of the frame. In a synthetic scrolling grocery list, removing a slice from the upper half of frame 35 produced up to 1,986 visibly different pixels with two slices and 927 with twelve. The comparison counts luma differences of at least 35 against the corresponding undamaged decode. This is one example, and decoders vary. The twelve-slice sample added about 3% in encoded bytes and increased the packet count. Halving the progressive refresh interval instead added about 51% in encoded bytes in this example.
+
+For native streams, DashView checks the signed cumulative loss counter in [RTCP reports](https://www.rfc-editor.org/rfc/rfc3550#section-6.4.1). If the count has increased and remains elevated on the next advancing report, it requests a new independently decodable picture. It ignores duplicates and older reports, waits for two quiet reports before rearming and limits automatic recovery to once per six seconds across viewers. Direct picture requests still work. Requests arriving during the 1.5-second cooldown share one pending refresh, which a new full picture cancels. A recovery picture can briefly interrupt motion. Without usable feedback, the normal progressive refresh continues.
+
+The damaged-slice decode test compares the first ten frames starting with a fresh picture against an intact stream. The grocery viewport matched byte for byte. A separate 65-second encrypted loopback run delivered 1,952 frames with nine size changes and 36 snapshot requests. The median frame interval was 33.33 ms, the 99th percentile 34.49 ms and the maximum 35.04 ms. The simulated 20 Mbit/s link with a 64 KiB burst allowance dropped no packets. These measurements exclude the physical display, Wi-Fi and the deliberate loss test.
+
 ### 1.1.4
 
 A 125-second encrypted loopback test with scrolling reminders, 18 changes between HD and 640 × 360 requests and 72 snapshot requests delivered 3,752 frames. The receiver measured a median completion interval of 33.34 ms, 34.63 ms at the 99th percentile and 39.30 ms maximum. The longest measured encoder output gap was 71.55 ms. The simulated 20 Mbit/s link with a 64 KiB burst allowance dropped no packets. The run covered steady content. It did not include full content replacements, Wi-Fi or Apple Home playback.
