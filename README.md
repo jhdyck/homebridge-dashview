@@ -35,7 +35,7 @@ This optional, read-only integration shows the track and artist. Artwork and pro
 
 ## Calendar & Reminders
 
-[Download DashView Sync for Mac](https://github.com/jhdyck/homebridge-dashview/releases/download/v1.2.0/DashView-Sync-1.2.0-Mac.zip) · [SHA-256 checksum](https://github.com/jhdyck/homebridge-dashview/releases/download/v1.2.0/DashView-Sync-1.2.0-Mac.zip.sha256)
+[Download DashView Sync for Mac](https://github.com/jhdyck/homebridge-dashview/releases/download/v1.2.0/DashView-Sync-1.2.1-Mac.zip) · [SHA-256 checksum](https://github.com/jhdyck/homebridge-dashview/releases/download/v1.2.0/DashView-Sync-1.2.1-Mac.zip.sha256)
 
 DashView Sync runs in the menu bar on **Apple silicon Macs with macOS 14 or later**. It reads the calendars and reminder lists you select. Anyone who can view the camera can see the items you share.
 
