@@ -43,6 +43,12 @@
         "type": "string",
         "title": "Location"
       },
+      "temperatureUnit": {
+        "type": "string",
+        "enum": ["C", "F"],
+        "default": "C",
+        "title": "Temperature unit"
+      },
       "secondsBar": {
         "type": "boolean",
         "default": true,

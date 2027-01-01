@@ -83,6 +83,12 @@
       <select id="cities" aria-label="Matching cities" hidden></select>
       <small id="cityHelp" aria-live="polite">Sets weather and time zone. Auto switches themes at sunrise and sunset.</small>
     </div>
+    <div><span class="label" id="temperatureLabel">Temperature unit</span>
+      <input id="temperatureUnit" type="hidden">
+      <div class="group" role="group" aria-labelledby="temperatureLabel" data-field="temperatureUnit">
+        <button data-value="C">Celsius (°C)</button><button data-value="F">Fahrenheit (°F)</button>
+      </div>
+    </div>
     <div class="split duo">
       <div class="line"><label for="secondsBar">Show seconds bar</label><input type="checkbox" role="switch" class="switch" id="secondsBar"></div>
       <div class="line"><label for="swipeIndicators">Show swipe indicators</label><input type="checkbox" role="switch" class="switch" id="swipeIndicators"></div>
@@ -91,7 +97,7 @@
   <section aria-labelledby="nowPlaying">
     <div class="line"><h2 id="nowPlaying"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Now Playing</h2><span class="status" id="pairState"></span></div>
     <div><label for="homeview">HomeView IP address</label>
-      <div class="entry"><input id="homeview" aria-describedby="pairHelp" placeholder="192.168.1.25" inputmode="decimal" maxlength="15"><button id="pair" disabled>Request PIN</button><button class="danger" id="forget" hidden>Disconnect</button></div>
+      <div class="entry"><input id="homeview" aria-describedby="pairHelp" placeholder="Local IPv4 address" inputmode="decimal" maxlength="15"><button id="pair" disabled>Request PIN</button><button class="danger" id="forget" hidden>Disconnect</button></div>
       <div class="actions" id="confirmPin" hidden><input id="pin" autocomplete="off" placeholder="PIN" aria-label="Four-digit PIN" maxlength="4" inputmode="numeric" type="password"><button id="finishPair">Pair HomeView</button><button id="cancel">Cancel</button></div>
       <small id="pairHelp" role="status">Use the local IPv4 address of your HomeView.</small>
     </div>

@@ -2,9 +2,43 @@ import Foundation
 
 @main
 struct CoreTest {
+    static func checkCleanup() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let cache = root.appending(path: "Caches/" + AppFiles.identifier)
+        let other = root.appending(path: "Caches/another.app")
+        let settings = root.appending(path: "Preferences/" + AppFiles.identifier + ".plist")
+        let support = root.appending(path: "Application Support/Homebridge DashView Sync")
+        let connection = support.appending(path: "connection.json")
+        let unrelated = support.appending(path: "keep.txt")
+        for url in [cache.appending(path: "data"), other, settings, connection, unrelated] {
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        try AppFiles.removeData(in: root)
+        try AppFiles.removeData(in: root)
+        for url in [cache, settings, connection] { precondition(!manager.fileExists(atPath: url.path)) }
+        for url in [other, unrelated] { precondition(manager.fileExists(atPath: url.path)) }
+        try manager.removeItem(at: unrelated)
+        try AppFiles.removeData(in: root)
+        precondition(!manager.fileExists(atPath: support.path))
+        let linked = root.appending(path: "HTTPStorages")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: root)
+        let protectedFile = root.appending(path: AppFiles.identifier)
+        try Data().write(to: protectedFile)
+        do {
+            try AppFiles.removeData(in: root)
+            preconditionFailure("Unexpectedly followed a linked folder")
+        } catch is Problem { }
+        precondition(manager.fileExists(atPath: protectedFile.path))
+    }
+
     static func main() async throws {
+        try checkCleanup()
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/Toronto")!
+        calendar.timeZone = TimeZone(identifier: "Europe/Paris")!
         let rule = Visibility(scheduled: true, periods: [
             Hours(days: [2,3,4,5], start: 540, end: 1020),
             Hours(days: [6], start: 480, end: 960)])

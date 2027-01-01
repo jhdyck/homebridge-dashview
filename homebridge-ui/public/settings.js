@@ -23,7 +23,7 @@
   const [existing]=await homebridge.getPluginConfig();
   const config={platform:'DashView',name:'DashView',theme:'auto',finish:'silver',accent:'#B42C2C',
     location:'',homeview:'',diagnostics:false,secondsBar:true,swipeIndicators:true,agenda:'Agenda',groceries:'Groceries',syncPort:8789,...existing};
-  delete config.dateName; // Retire the old option on the next settings save.
+  config.temperatureUnit=config.temperatureUnit==='F'?'F':'C';
   const save=()=>homebridge.updatePluginConfig([config]);
   const resize=()=>homebridge.fixScrollHeight();
   let available=false, busy=false, refreshId=0, hosts=[], pairError='';
@@ -64,7 +64,7 @@
       button.setAttribute('aria-pressed',String(config[group.dataset.field]===button.dataset.value));
     address();controls();resize();
   }
-  for(const field of ['theme','finish','accent','location','homeview','diagnostics','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
+  for(const field of ['theme','finish','accent','location','temperatureUnit','homeview','diagnostics','secondsBar','swipeIndicators','agenda','groceries','syncPort']){
     const prop=el(field).type==='checkbox'?'checked':'value';
     el(field)[prop]=config[field];
     el(field).oninput=()=>{
@@ -115,9 +115,9 @@
     const active=!!info.status && !info.beforeStart;
     available=active && !starting;
     const setup=starting?'DashView is starting. Request PIN will become available here automatically.':
-      'Save the plugin, restart Homebridge, then reopen these settings to request a PIN. You can enter the IP address now or later.';
+      'Save the plugin, restart Homebridge, then reopen Plugin Config to request a PIN. You can enter the IP address now or later.';
     text('notice',starting?'Preparing DashView. First launch can take several minutes.':
-      'First setup · Choose your city, save and restart Homebridge. Reopen settings to pair HomeView and get your sync key.');
+      'First setup · Choose your city, save and restart Homebridge. Reopen Plugin Config to pair HomeView and get your sync key.');
     el('notice').hidden=available;
     text('pairState',info.pending?'Enter PIN':info.status || 'Waiting for setup');
     el('pairState').classList.toggle('online',!!info.paired && !/offline/i.test(info.status));
@@ -135,12 +135,12 @@
     el('reveal').disabled=el('reset').disabled=!active;
     if(!active) hideKey();
     const current=active && info.connected && info.received && Date.now()-info.received<300000;
-    text('syncBadge',!active?'Waiting for setup':!info.connected?'Offline':current?(info.secure?'Encrypted':'Legacy'):info.received?'Delayed':'Waiting');
-    el('syncBadge').classList.toggle('online',!!current && !!info.secure);
-    text('syncState',!active?'Save and restart Homebridge to start sync. Reopen settings to show the sync key.':
+    text('syncBadge',!active?'Waiting for setup':!info.connected?'Offline':current?'Encrypted':info.received?'Delayed':'Waiting');
+    el('syncBadge').classList.toggle('online',!!current);
+    text('syncState',!active?'Save and restart Homebridge to start sync. Reopen Plugin Config to show the sync key.':
       !info.connected?'Sync port unavailable. Change the port and restart Homebridge.':
       !el('address').value?'Use your Homebridge LAN address with port '+config.syncPort+'.':
-      info.received?'Last sync '+new Date(info.received).toLocaleString()+(info.secure?'':' · Upgrade your Mac app for encrypted sync.'):'Waiting for DashView Sync');
+      info.received?'Last sync '+new Date(info.received).toLocaleString():'Waiting for DashView Sync');
     resize();
   }
 

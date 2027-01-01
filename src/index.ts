@@ -40,7 +40,7 @@ export class DashView {
       .setCharacteristic(hap.Characteristic.Manufacturer,'DashView')
       .setCharacteristic(hap.Characteristic.Model,'HomeView Dashboard')
       .setCharacteristic(hap.Characteristic.SerialNumber,'DashView-1')
-      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.1.7');
+      .setCharacteristic(hap.Characteristic.FirmwareRevision,'1.2.0');
     this.camera=new Camera(id=>controller.forceStopStreamingSession(id),log,this.config.diagnostics===true);
     const controller=new hap.CameraController({
       cameraStreamCount:2,delegate:this.camera,
@@ -50,7 +50,7 @@ export class DashView {
           profiles:[hap.H264Profile.BASELINE,hap.H264Profile.MAIN,hap.H264Profile.HIGH],
           levels:[hap.H264Level.LEVEL3_1,hap.H264Level.LEVEL3_2,hap.H264Level.LEVEL4_0]
         },resolutions},
-        // Negotiate the same silent camera as the original direct-copy setup.
+        // Negotiate an audio endpoint for HomeKit compatibility. No audio is sent.
         audio:{twoWayAudio:false,codecs:[{
           type:hap.AudioStreamingCodecType.AAC_ELD,samplerate:hap.AudioStreamingSamplerate.KHZ_16
         }]}
@@ -83,7 +83,7 @@ export class DashView {
         return place;
       }
     } catch { /* retry below */ }
-    if(!this.abort.signal.aborted) this.log.warn('City not resolved. Check Location in DashView settings. Retrying in 5 minutes.');
+    if(!this.abort.signal.aborted) this.log.warn('City not resolved. Check Location in DashView Plugin Config. Retrying in 5 minutes.');
   }
 
   private async resolveAgain(worker:Worker){
@@ -104,9 +104,10 @@ export class DashView {
         msg=>this.diagnostic(msg));
       const [python,place]=await Promise.all([setup(this.root,msg=>this.log.info(msg),this.abort.signal),this.location()]);
       if(this.abort.signal.aborted) return;
-      this.diagnostic(`DashView 1.1.7, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock.`);
+      this.diagnostic(`DashView 1.2.0, ${process.platform}/${process.arch}, Node ${process.version}, ${place?'location':'host'} clock.`);
       const worker=new Worker(python,{
         root:this.root,...place,diagnostics:c.diagnostics===true,theme:['dark','light'].includes(c.theme)?c.theme:'auto',
+        temperatureUnit:c.temperatureUnit==='F'?'F':'C',
         finish:['starlight','rosePink','spaceGrey'].includes(c.finish)?c.finish:'silver',
         accent:typeof c.accent==='string' && /^#[a-fA-F0-9]{6}$/.test(c.accent)?c.accent:'#B42C2C',
         secondsBar:c.secondsBar!==false,swipeIndicators:c.swipeIndicators!==false,

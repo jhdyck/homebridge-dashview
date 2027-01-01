@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import {Services} from '../dist/services.js';
 
-test('encrypted sync authenticates, rejects tampering and replay, and disables legacy writes',async t=>{
+test('encrypted sync rejects tampering, replay and plaintext writes',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dv-test-'));
   let received;
   const worker={ffmpeg:'test',request:async (action,{raw})=>{received=JSON.parse(raw);}};
@@ -30,7 +30,7 @@ test('encrypted sync authenticates, rejects tampering and replay, and disables l
   assert.equal((await send('v2',packet)).status,200);
   assert.deepEqual(received.groceries,['Tea']);
   assert.equal((await send('v2',packet)).status,401);
-  assert.equal((await send('apple','{}',{'X-DashView':'1',Authorization:'Bearer '+key})).status,426);
+  assert.equal((await send('apple','{}')).status,404);
   if(process.env.DASHVIEW_TEST_SWIFT){
     const app=spawn('.local/sync-core-test',[],{stdio:['pipe','inherit','inherit']});
     app.stdin.end(key+'\n');

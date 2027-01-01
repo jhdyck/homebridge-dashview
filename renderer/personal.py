@@ -11,7 +11,7 @@ Title = Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_l
 class Event(BaseModel):
     model_config = ConfigDict(extra='forbid',strict=True)
     title: Title
-    source: Literal['personal','work']
+    source: Literal['personal']
     start: int = Field(ge=0,le=32503680000)
     end: int = Field(ge=0,le=32503680000)
     all_day: bool = False
@@ -54,13 +54,10 @@ class Feed:
             return snapshot.groceries,status
         if snapshot.events is None:
             return None,'Calendar unavailable'
-        work = any(window.matches(now) for window in widget.work)
         rows = []
         timestamp = now.timestamp()
         for event in sorted(snapshot.events,key=lambda e:(e.start,not e.all_day)):
             if event.visible_until is not None and timestamp>=event.visible_until:
-                continue
-            if event.source=='work' and not work:
                 continue
             end = event.end if event.end>event.start else event.start+60
             if end<=timestamp:
@@ -71,6 +68,6 @@ class Feed:
             when = 'All day' if event.all_day else start.strftime('%I:%M %p').lstrip('0')
             if day<0 and not event.all_day:
                 when = 'Ongoing'
-            active = not event.all_day and event.start<=timestamp<event.end
-            rows.append((prefix+when,event.title,event.source,active))
-        return dict(rows=rows,work=work),status
+            active = event.start<=timestamp<event.end
+            rows.append((prefix+when,event.title,active))
+        return dict(rows=rows),status

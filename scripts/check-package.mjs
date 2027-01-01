@@ -52,4 +52,4 @@ for(const path of [pkg.main,'README.md','LICENSE','config.schema.json','homebrid
 for(const path of paths){
   assert(/^(?:LICENSE|README\.md|(?:package|config\.schema)\.json|dist\/[\w-]+\.(?:js|json)|homebridge-ui\/(?:public\/)?[\w-]+\.(?:js|html|css)|renderer\/[\w-]+\.(?:py|txt|ttf))$/.test(path),path);
 }
-console.log(`Package preflight passed for ${pkg.name} ${pkg.version} (${paths.size} files). See docs/release-checks.md for manual checks.`);
+console.log(`Package preflight passed for ${pkg.name} ${pkg.version} (${paths.size} files).`);

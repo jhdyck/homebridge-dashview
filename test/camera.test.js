@@ -4,7 +4,7 @@ import {EventEmitter,once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createSocket} from 'node:dgram';
 import {Server} from 'node:net';
-import {randomBytes} from 'node:crypto';
+import {createCipheriv,randomBytes} from 'node:crypto';
 import {promisify} from 'node:util';
 import {join,resolve} from 'node:path';
 import {fork,spawnSync} from 'node:child_process';
@@ -61,7 +61,7 @@ function receiverReport(ssrc,highest,lost){
   return rr;
 }
 
-test('116 picture requests in 32 seconds back off without blocking a new loss or viewer',()=>{
+test('repeated picture requests back off without blocking a new loss or viewer',()=>{
   const feedback=new ReceiverFeedback();
   const other=new ReceiverFeedback();
   const accepted=[];
@@ -129,11 +129,11 @@ test('only simultaneous identical snapshots share work and diagnostics start off
 });
 
 test('city, region and country disambiguate names',()=>{
-  const rows=['Ontario','Quebec'].map(admin1=>({admin1,name:'Waterloo',country:'Canada',
-    country_code:'CA',latitude:43,longitude:-80,timezone:'America/Toronto'}));
-  assert.equal(select(candidates(rows,'Waterloo'),'Waterloo'),undefined);
-  const name='Waterloo, Ontario, Canada';
-  assert.equal(select(candidates(rows,name),name).zone,'America/Toronto');
+  const rows=['Illinois','Missouri'].map(admin1=>({admin1,name:'Springfield',country:'United States',
+    country_code:'US',latitude:39,longitude:-89,timezone:'America/Chicago'}));
+  assert.equal(select(candidates(rows,'Springfield'),'Springfield'),undefined);
+  const name='Springfield, Illinois, United States';
+  assert.equal(select(candidates(rows,name),name).zone,'America/Chicago');
   assert.equal(candidates(rows,'Austin').length,0);
 });
 
@@ -222,13 +222,12 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.match((await call('/pair')).error,/Save settings and restart/);
   assert.match((await call('/key')).error,/Save settings and restart/);
   const logs=[];
-  const plugin=new DashView({...console,info:v=>logs.push(v)},{dateName:true,diagnostics:true,syncBind:'127.0.0.1',syncPort:48789},api);
+  const plugin=new DashView({...console,info:v=>logs.push(v)},{temperatureUnit:'F',diagnostics:true,syncBind:'127.0.0.1',syncPort:48789},api);
   t.after(()=>api.emit('shutdown'));
   const published=once(api,'publishExternalAccessories');
   api.emit('didFinishLaunching');
   const [[accessory]]=await published;
   assert.equal(accessory.category,api.hap.Categories.IP_CAMERA);
-  // A saved dateName flag from 1.1.2 must have no effect on a new launch.
   assert.equal(accessory.displayName,'DashView');
   const info=accessory.getService(api.hap.Service.AccessoryInformation);
   assert.equal(info.getCharacteristic(api.hap.Characteristic.Name).value,'DashView');
@@ -236,12 +235,20 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.equal((await call('/info')).connected,true);
   const {key}=await call('/key');
   assert(key.length>=30);
-  const push=(secret,raw)=>fetch('http://127.0.0.1:48789/sync/apple',
-    {method:'POST',headers:{'X-DashView':'1',Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:raw});
+  const push=async (secret,raw)=>{
+    const url='http://127.0.0.1:48789/sync/v2';
+    const response=await fetch(url+'/challenge',{method:'POST'});
+    const challenge=Buffer.from(await response.arrayBuffer());
+    const nonce=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',Buffer.from(secret,'base64url'),nonce);
+    cipher.setAAD(challenge);
+    const body=Buffer.concat([challenge,nonce,cipher.update(raw),cipher.final(),cipher.getAuthTag()]);
+    return fetch(url,{method:'POST',body});
+  };
   const raw=JSON.stringify({events:[],groceries:['🥦 Broccoli','Oats','Rice','Milk','Tea','Limes','Bread','Pears']});
-  assert.equal((await push('wrong',raw)).status,401);
+  assert.equal((await push(randomBytes(32).toString('base64url'),raw)).status,401);
   assert.equal((await push(key,'{}')).status,400);
-  assert.equal((await push(key,raw)).status,204);
+  assert.equal((await push(key,raw)).status,200);
   const cam=plugin.camera;
   const snapshot=await promisify(cam.handleSnapshotRequest.bind(cam))({width:480,height:270});
   assert.equal(snapshot.readUInt16BE(0),0xffd8);
@@ -425,7 +432,6 @@ test('Homebridge camera, settings IPC, Mac sync and encrypted loopback video',
   assert.match(log,/output 240x240/);
   assert.match(log,/Sync HTTP 401/);
   assert.match(log,/Snapshot .*270x270/);
-  assert.doesNotMatch(log,/Date applied/);
   assert.match(log,/max send gap/);
   assert(!log.includes(key));
   assert(!log.includes(k.toString('base64')));

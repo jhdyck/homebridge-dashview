@@ -16,7 +16,7 @@ export const resolutions:Resolution[] = [
   [640,360,30],[640,480,30],[1024,768,30],[1280,720,30],[1280,960,30],
   [1920,1080,30],[1600,1200,30]
 ];
-// Accept cached formats from 1.0.0 and 1.0.1 as well.
+// Also accept cached square formats.
 const accepted:Resolution[]=[...resolutions,[1088,1088,30],[544,544,30]];
 // HomeView can alternate between the two 16:9 requests every few seconds,
 // even when no packets are lost. Treat both as the same copy stream, including

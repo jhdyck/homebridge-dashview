@@ -326,7 +326,7 @@ def list_card(image,box,widget,data,status,scrolls,theme=DAY,*,paint_glass=True)
         first = start+step//2
     for i,row in enumerate(rows[:count]):
         cy = y+first+round(i*step)
-        when,title,source,active = row
+        when,title,active = row
         d.rounded_rectangle((left,cy-bar,left+(6 if today else 7),cy+bar),4,theme.accent)
         title_y = cy-title_offset
         if active:
@@ -334,7 +334,7 @@ def list_card(image,box,widget,data,status,scrolls,theme=DAY,*,paint_glass=True)
             label(d,right-42,title_y,'Now',22,650,WHITE,76,'mm')
         label(d,left+25,title_y,title,title_size,570,theme.text,
               width=right-left-25-(98 if active else 0),shrink=False)
-        label(d,left+25,cy+(24 if full else 17),when+('  ·  Work' if source=='work' else ''),
+        label(d,left+25,cy+(24 if full else 17),when,
               time_size,490,theme.detail,right-left-25)
 
 

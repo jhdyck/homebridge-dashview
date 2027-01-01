@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import aclosing
 import hashlib
+import json
 import io
 import re
 from pathlib import Path
@@ -26,14 +27,14 @@ def readings(title='Team meeting', music=None, count=3):
     return [
         (Widget(kind='clock'),('Tuesday','December 29'),'Current'),
         (Widget(kind='weather',unit='C'),dict(temp=3,code=2,day=True,low=-2,high=4),'Current'),
-        (Widget(kind='agenda',name='Agenda'),dict(rows=[('10:00 AM',title,'personal',True),
-          ('Tomorrow · 2:30 PM','Book club','personal',False)]),'Current'),
+        (Widget(kind='agenda',name='Agenda'),dict(rows=[('10:00 AM',title,True),
+          ('Tomorrow · 2:30 PM','Book club',False)]),'Current'),
         (Widget(kind='groceries',name='Groceries'),dict(rows=['Pears','Dill','Iced tea']*count),'Current'),
         (Widget(kind='music_sample'),music,'Current' if music else 'Nothing playing')]
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):
-    def test_original_pixels(self):
+    def test_light_and_dark_frames(self):
         for night,expected in enumerate(EXPECTED):
             image=scene.render(readings(),theme=scene.palette(night))
             self.assertEqual(hashlib.sha256(image.tobytes()).hexdigest(),expected)
@@ -67,7 +68,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(12):
                     first=await anext(stream)
                     self.assertGreater(len(first),100000)
-                    # Cross two former full-picture refresh boundaries.
+                    # Exercise two refresh cycles.
                     for _ in range(video.GOP*2+2):
                         frame=await anext(stream)
                         self.assertLess(len(frame),60000)
@@ -134,8 +135,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(max(changes),w*h*12)
 
     def test_native_homekit_slice_layout(self):
-        # A general-purpose decoder also plays the incompatible 1.1.6
-        # layout. Inspect the wire format of opening and recovery IDRs,
+        # Inspect the wire format of opening and recovery IDRs,
         # ordinary frames and the progressive refresh boundary.
         camera=video.CameraVideo(readings(),scene.DAY)
         self.addCleanup(camera.folder.cleanup)
@@ -186,12 +186,12 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_date(self):
         config=dict(accent='#b42c2c',finish='silver',agenda='Agenda',groceries='Groceries',
-                    dateName=True,zone='America/Toronto',theme='light')
+                    zone='Europe/Paris',theme='light')
         d=worker.Dashboard(config)
         d.weather.read=lambda _: (None,'Loading',10)
         with patch.object(worker,'datetime') as dt, patch.object(worker,'send') as send:
             for day in (29,30):
-                dt.now.return_value=datetime(2026,12,day,0,0,tzinfo=ZoneInfo('America/Toronto'))
+                dt.now.return_value=datetime(2026,12,day,0,0,tzinfo=ZoneInfo('Europe/Paris'))
                 await d.refresh()
                 self.assertEqual(d.key[0][0][1],('Tuesday' if day==29 else 'Wednesday',f'December {day}'))
                 d.current.folder.cleanup()
@@ -209,12 +209,45 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             cache.entries[(1,2)]=({'temp':3},1180,100,False)
             self.assertEqual(cache.read(city)[1],'Delayed')
 
+    def test_concurrent_events_and_exclusive_end(self):
+        from personal import Feed
+        feed = Feed()
+        def event(name,start,end,all_day=False):
+            return dict(title=name,source='personal',start=start,end=end,all_day=all_day)
+        feed.push(json.dumps(dict(groceries=[],events=[
+            event('Festival',0,172800,True), event('Holiday',86400,172800,True),
+            event('Overnight',85000,90000), event('Call',86400,86460),
+            event('Next day',172800,259200,True)])))
+        def rows(t):
+            data,_=feed.read(Widget(kind='agenda'),datetime.fromtimestamp(t,ZoneInfo('UTC')))
+            return data['rows']
+        self.assertEqual([r[2] for r in rows(86399)],[True,True,False,False,False])
+        self.assertEqual([r[2] for r in rows(86400)],[True,True,True,True,False])
+        self.assertEqual([r[1] for r in rows(86460)],['Festival','Overnight','Holiday','Next day'])
+        self.assertEqual(rows(172800),[('All day','Next day',True)])
+        data=readings()
+        data[2][1]['rows']=rows(86400)
+        with patch.object(scene,'label',wraps=scene.label) as label:
+            scene.render(data)
+        self.assertEqual(sum(call.args[3]=='Now' for call in label.call_args_list),4)
+
+    def test_weather_units(self):
+        config=dict(accent='#B42C2C',finish='silver',agenda='Agenda',groceries='Groceries')
+        for unit,expected in [(None,['3°','-2°','4°']),('C',['3°','-2°','4°']),
+                              ('F',['37°','28°','39°']),('invalid',['3°','-2°','4°'])]:
+            dashboard=worker.Dashboard(config if unit is None else dict(config,temperatureUnit=unit))
+            data=readings()
+            data[1]=(dashboard.city,*data[1][1:])
+            with patch.object(scene,'label',wraps=scene.label) as label:
+                scene.render(data)
+            self.assertEqual([c.args[3] for c in label.call_args_list if c.args[3].endswith('°')],expected)
+
     def test_scheduled_expiry(self):
         from personal import Feed
         feed = Feed()
         feed.push('{"events":[{"title":"Meeting","source":"personal","start":100,"end":300,"visible_until":200},{"title":"Home","source":"personal","start":150,"end":400}],"groceries":[]}')
         def labels(t):
-            data,_ = feed.read(Widget(kind='agenda',work=[]),datetime.fromtimestamp(t,ZoneInfo("UTC")))
+            data,_ = feed.read(Widget(kind='agenda'),datetime.fromtimestamp(t,ZoneInfo("UTC")))
             return [row[1] for row in data['rows']]
         self.assertEqual(labels(199),['Meeting','Home'])
         self.assertEqual(labels(200),['Home'])
@@ -269,7 +302,6 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
 EXPECTED = ['ef191d0bfaa2b987de8cc8e4b716202320bf39fc2adbf46e82283c0dddeb5b59', '73c21941ab8f973ccb2a4db9329c0748fc204e90f749f4b36aee5f0762e168d4']
 # Pillow uses simpler text shaping on hosts without the optional FriBidi library.
-# Both reference pairs are from the original renderer on the same host.
 if not features.check('raqm'):
     EXPECTED = ['8184bb30ef20fc0057ee27bc8316c94aa37210edc8eb6dafc08ec6dbde2b6c0b',
                 '3bf6a59dc340932d04aa8ec034d1fbaf6413ee879552d7740df048019c9dc694']

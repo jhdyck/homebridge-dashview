@@ -69,7 +69,7 @@ struct ConnectionInfo: Codable, Equatable {
               c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               ["","/"].contains(c.path), (1...65535).contains(c.port ?? 443),
               c.scheme == "https" || (c.scheme == "http" && Self.local(host)) else {
-            throw Problem("Use the local server address in DashView settings or a secure HTTPS address.")
+            throw Problem("Use the local server address in DashView Plugin Config or a secure HTTPS address.")
         }
         return url
     }
@@ -103,8 +103,7 @@ func title(_ raw: String?) -> String {
     return prefix.isEmpty ? "Untitled" : String(String.UnicodeScalarView(prefix))
 }
 
-// The saved destination, secret and selections are one Keychain item. There
-// is no automatic migration from old installations or plaintext fallback.
+// The saved destination, secret and selections are one Keychain item.
 enum Vault {
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -166,7 +165,7 @@ enum Transport {
         switch (response as? HTTPURLResponse)?.statusCode {
         case 200: break
         case 401: throw Problem("Sync key rejected. Copy the current key from Homebridge and try again.")
-        case 404,405: throw Problem("Check the server port and update Homebridge DashView to 1.1.0 or later.")
+        case 404,405: throw Problem("Check the server address and port in DashView Plugin Config.")
         case 503: throw Problem("DashView is starting. Try again in a moment.")
         default: throw Problem("The server could not accept the sync. Check the address and plugin version.")
         }

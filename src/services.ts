@@ -1,5 +1,5 @@
 import {createServer, type Server, type IncomingMessage} from 'node:http';
-import {createDecipheriv,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createDecipheriv,createHmac,randomBytes} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,existsSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Worker} from './worker.js';
@@ -28,13 +28,11 @@ export class Services {
     this.keyPath=join(root,'sync.key');
     this.key=existsSync(this.keyPath)?readFileSync(this.keyPath,'utf8'):this.rotate();
 
-    const upgraded=join(root,'sync-v2');
-    let secure=existsSync(upgraded);
     const challenges=new Map<string,number>();
     const lastStatus=new Map<number,number>();
     // Suppress repeated failures and never print an address, payload or key.
-    const outcome:Record<number,string>={200:'encrypted update received',204:'legacy update received',
-      400:'invalid update',401:'check the sync key or retry the challenge',426:'update DashView Sync',
+    const outcome:Record<number,string>={200:'encrypted update received',
+      400:'invalid update',401:'check the sync key or retry the challenge',
       429:'too many challenges',503:'renderer unavailable'};
     // The Mac can only submit snapshots. All management stays on a local socket.
     this.sync=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
@@ -81,32 +79,13 @@ export class Services {
           if(!renderer?.ffmpeg) return reply(503);
           await renderer.request('sync',{raw});
           if(secret!==this.key) return reply(401);
-          if(!secure){
-            writeFileSync(upgraded,'2',{mode:0o600});
-            secure=true;
-          }
           this.received=Date.now();
           const receipt=createHmac('sha256',key).update('DashView accepted v2').update(challenge).update(tag).digest();
           res.writeHead(200,{'Cache-Control':'no-store','Content-Type':'application/octet-stream'});
           return res.end(receipt);
         } catch {return reply(400);}
       }
-      if(req.url!=='/sync/apple') return reply(404);
-      if(secure) return reply(426);
-      const auth=Buffer.from(req.headers.authorization||'');
-      const expected=Buffer.from('Bearer '+this.key);
-      if(req.headers['x-dashview']!=='1' || auth.length!==expected.length || !timingSafeEqual(auth,expected))
-        return reply(401);
-      try {
-        const raw=(await body(req,512*1024)).toString('utf8');
-        const renderer=worker();
-        if(!renderer?.ffmpeg) return reply(503);
-        if(secure || expected.toString()!=='Bearer '+this.key) return reply(401);
-        await renderer.request('sync',{raw});
-        if(secure || expected.toString()!=='Bearer '+this.key) return reply(401);
-        this.received=Date.now();
-        reply(204);
-      } catch { reply(400); }
+      reply(404);
     });
     this.sync.maxConnections=8;
     this.sync.on('error',()=>log('Cannot listen on port '+port+'. Check the Calendar & Reminders port.'));
@@ -131,7 +110,7 @@ export class Services {
         if(!action || !['info','pair','finish','cancel','forget'].includes(action)) throw Error('Invalid action');
         const status=renderer?.ffmpeg ? await renderer.request(action,{host:data.host,pin:data.pin}) :
           {status:'Starting renderer…'};
-        res.end(JSON.stringify({...status,port,secure,connected:this.connected,received:this.received}));
+        res.end(JSON.stringify({...status,port,connected:this.connected,received:this.received}));
       } catch(e) { res.end(JSON.stringify({error:(e as Error).message})); }
     });
     this.control.on('error',()=>log('Cannot open the local DashView settings socket.'));

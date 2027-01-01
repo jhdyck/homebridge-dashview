@@ -3,7 +3,7 @@ from calendar import isleap
 from math import ceil, acos, cos, pi, radians, sin
 
 
-def appearance(now, widgets, mode='auto', default_location=None):
+def appearance(now, location, mode='auto'):
     """Return a night fraction and seconds until the next check.
 
     NOAA solar equations, https://gml.noaa.gov/grad/solcalc/solareqns.PDF
@@ -11,8 +11,9 @@ def appearance(now, widgets, mode='auto', default_location=None):
     """
     if mode != 'auto':
         return int(mode=='dark'),3600
-    location = next((w for w in widgets if w.kind=='weather'),default_location)
-    lat,lon = (location.lat,location.lon) if location else (43.4643,-80.5204)
+    if location is None or location.lat is None or location.lon is None:
+        return 0,600
+    lat,lon = location.lat,location.lon
     minute = now.hour*60+now.minute+(now.second+now.microsecond/1e6)/60-now.utcoffset().total_seconds()/60
     day = now.timetuple().tm_yday-1+(minute+4*lon)//1440
     a = 2*pi*day/(366 if isleap(now.year) else 365)

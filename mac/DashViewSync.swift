@@ -16,35 +16,40 @@ private final class Sync: ObservableObject {
     @Published var busy = false
     @Published var paired = false
     @Published var confirmDisconnect = false
-    #if !AD_HOC
     @Published var loginStatus = SMAppService.mainApp.status
     @Published var loginError: String?
-    #endif
     @Published var lastSuccess: Date?
     @Published var syncFailed = false
     var hasChanges: Bool { saved != nil && form != saved }
     var saveLabel: String { form.hasSources || paired ? "Save & Sync" : "Save Connection" }
     var savedDetails: Bool { saved != nil }
 
-    #if !AD_HOC
     var loginEnabled: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
+    private func changeLogin(_ enabled: Bool) throws {
+        let service = SMAppService.mainApp
+        defer { loginStatus = service.status }
+        if enabled {
+            guard service.status != .enabled && service.status != .requiresApproval else { return }
+            try service.register()
+        } else if service.status == .enabled || service.status == .requiresApproval {
+            try service.unregister()
+        }
+    }
+
     func setLogin(_ enabled: Bool) {
         loginError = nil
         do {
-            if enabled { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
+            try changeLogin(enabled)
+            if loginEnabled != enabled {
+                loginError = "macOS did not apply the change. Check Login Items."
+            }
         } catch {
-            loginError = "macOS could not update this setting. Use Login Items to add or remove DashView Sync."
+            loginError = "Check that DashView Sync is in Applications. " + error.localizedDescription
         }
-        loginStatus = SMAppService.mainApp.status
     }
 
-    #endif
-
     func refreshSettings() {
-        #if !AD_HOC
         loginStatus = SMAppService.mainApp.status
-        #endif
         refresh()
     }
 
@@ -300,19 +305,51 @@ private final class Sync: ObservableObject {
         } catch { fail(error) }
     }
 
+    func uninstall() async throws -> Bool {
+        guard !busy else { throw Problem("Wait for the current sync to finish and try again.") }
+        let bundle = Bundle.main.bundleURL
+        guard Bundle.main.bundleIdentifier == AppFiles.identifier, bundle.pathExtension == "app",
+              !bundle.path.contains("/AppTranslocation/") else {
+            throw Problem("Move DashView Sync to Applications and reopen it before uninstalling.")
+        }
+        busy = true
+        defer { busy = false }
+        try changeLogin(false)
+        guard !loginEnabled else { throw Problem("Remove DashView Sync from Login Items and try again.") }
+        let link = saved
+        try Vault.clear()
+        stopSyncing()
+        var cleared = true
+        if let link, link.hasSources {
+            status = "Clearing the dashboard…"
+            do { try await Transport.upload(Snapshot(groceries: [], events: []), to: link) }
+            catch { cleared = false }
+        }
+        UserDefaults.standard.removePersistentDomain(forName: AppFiles.identifier)
+        UserDefaults.standard.synchronize()
+        try AppFiles.removeData(in: URL.libraryDirectory.resolvingSymlinksInPath())
+        try FileManager.default.trashItem(at: bundle, resultingItemURL: nil)
+        return cleared
+    }
+
+    private func stopSyncing() {
+        saved = nil
+        paired = false
+        preventIdle = false
+        startMonitoring()
+        lastSuccess = nil
+        form = ConnectionInfo()
+        syncFailed = false
+        status = "Disconnected."
+    }
+
     func disconnect() async {
         guard !busy, let old = saved else { return }
         busy = true
         defer { busy = false }
         do {
             try Vault.clear()
-            saved = nil
-            paired = false
-            preventIdle = false
-            startMonitoring()
-            lastSuccess = nil
-            form = ConnectionInfo()
-            syncFailed = false
+            stopSyncing()
             guard old.hasSources else {
                 status = "Saved connection removed from Keychain."
                 return
@@ -386,7 +423,44 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         add("Sync Now", "arrow.triangle.2.circlepath", #selector(syncNow), key: "r", enabled: sync.paired && !sync.busy)
         add("Settings…", "gearshape", #selector(showSettings), key: ",")
         menu.addItem(.separator())
+        let help = menu.addItem(withTitle: "Help", action: nil, keyEquivalent: "")
+        help.image = NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: nil)
+        let submenu = NSMenu(title: "Help")
+        submenu.autoenablesItems = false
+        let remove = submenu.addItem(withTitle: "Uninstall DashView Sync…", action: #selector(uninstall), keyEquivalent: "")
+        remove.target = self
+        remove.isEnabled = !sync.busy
+        help.submenu = submenu
         add("Quit DashView Sync", "power", #selector(quit), key: "q")
+    }
+
+    @objc private func uninstall() {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Uninstall DashView Sync?"
+        alert.informativeText = "This turns off Open at Login, deletes this Mac’s DashView Sync settings, cached data and Keychain connection, and moves this copy of the app to the Trash. It also asks Homebridge to clear the displayed events and reminders. Your calendars, reminders and Homebridge plugin stay intact."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        Task {
+            do {
+                preferences?.orderOut(nil)
+                if try await !sync.uninstall() {
+                    let notice = NSAlert()
+                    notice.messageText = "App removed. Dashboard could not be cleared."
+                    notice.informativeText = "To clear the last update, use Calendar & Reminders → Connection settings → Reset key & clear data in Plugin Config."
+                    notice.runModal()
+                }
+                NSApp.terminate(nil)
+            } catch {
+                let notice = NSAlert(error: error)
+                notice.messageText = "Uninstall could not finish"
+                notice.informativeText = error.localizedDescription + " Some settings may already have been removed. Resolve the issue and try again."
+                notice.runModal()
+                showSettings()
+            }
+        }
     }
 
     @objc private func syncNow() { Task { await sync.syncNow() } }
@@ -401,6 +475,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.title = "DashView Sync"
+            window.isRestorable = false
             window.isReleasedWhenClosed = false
             window.center()
             preferences = window
@@ -489,11 +564,10 @@ private struct Connection: View {
             } header: {
                 Label("Homebridge", systemImage: "house").font(.headline)
             } footer: {
-                Text("Copy both values from Calendar & Reminders in Homebridge DashView 1.1 or later. The payload is encrypted and the connection is stored in Keychain.")
+                Text("Copy both values from Calendar & Reminders in DashView Plugin Config. The payload is encrypted and the connection is stored in Keychain.")
             }
             Section {
-                #if !AD_HOC
-                Toggle("Open at login", isOn: Binding(get: { sync.loginEnabled }, set: sync.setLogin))
+                Toggle("Open at Login", isOn: Binding(get: { sync.loginEnabled }, set: sync.setLogin))
                     .toggleStyle(.switch)
                 if sync.loginStatus == .requiresApproval {
                     Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
@@ -502,13 +576,6 @@ private struct Connection: View {
                     Text(error).foregroundStyle(.secondary)
                     Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
                 }
-                #else
-                LabeledContent("Open at login") {
-                    Button("Manage in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                }
-                Text("In Open at Login, click + and choose DashView Sync from Applications. To stop, select the app and click −.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                #endif
                 Toggle("Keep Mac awake on external power", isOn: $sync.preventIdle).toggleStyle(.switch)
                 if sync.preventIdle {
                     Text(sync.powerStatus + " The display can sleep. Closing the lid or choosing Sleep can still pause sync. Uses more energy.")

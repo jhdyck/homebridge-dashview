@@ -220,8 +220,7 @@ def camera_command(camera, scroll_time):
     # a single full refresh can otherwise consume four or five frame periods
     # on the paced HomeKit socket. Keep the opening picture at QP 13,
     # spending slightly fewer bits on moving regions after it.
-    # Keep the 1.1.5 two-slice layout. Forcing twelve smaller slices
-    # triggered repeated picture requests on an Apple Home receiver.
+    # Use two slices per frame for Apple Home compatibility.
     cmd += ['-filter_complex',';'.join(graph),'-map','[v]','-an','-r',rate,
             '-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency',
             '-profile:v','high','-bf','0','-g',str(GOP),'-qp','15','-colorspace','bt709',

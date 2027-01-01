@@ -30,12 +30,6 @@ def encode(raw):
     return base64.b64encode(raw).decode('ascii')
 
 
-class WorkHours:
-    @staticmethod
-    def matches(now):
-        return (now.weekday()<4 and 9<=now.hour<17) or (now.weekday()==4 and 8<=now.hour<16)
-
-
 class Dashboard:
     def __init__(self, config):
         self.config = config
@@ -44,8 +38,9 @@ class Dashboard:
         self.feed = personal.Feed()
         self.weather = weather.ForecastCache()
         self.zone = ZoneInfo(config['zone']) if config.get('zone') else None
-        self.city = Widget(kind='weather',lat=config.get('lat'),lon=config.get('lon'),unit='C')
-        self.agenda = Widget(kind='agenda',name=config['agenda'],work=[WorkHours()])
+        self.city = Widget(kind='weather',lat=config.get('lat'),lon=config.get('lon'),
+                           unit='F' if config.get('temperatureUnit')=='F' else 'C')
+        self.agenda = Widget(kind='agenda',name=config['agenda'])
         self.list = Widget(kind='groceries',name=config['groceries'])
         self.current = self.key = self.live = None
         self.restart = False
@@ -82,7 +77,7 @@ class Dashboard:
                         (self.agenda,events,agenda_status),(self.list,None if items is None else dict(rows=items),availability),
                         (None,music,state if not music else 'Current')]
             mode = self.config['theme']
-            night = daylight.appearance(now,[self.city],mode)[0] if self.zone else int(mode=='dark')
+            night = daylight.appearance(now,self.city,mode)[0] if self.zone else int(mode=='dark')
             key = (readings,night)
             if key != self.key:
                 fade = bool(self.live and self.key and self.key[1]!=night)
