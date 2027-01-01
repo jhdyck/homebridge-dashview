@@ -1,0 +1,42 @@
+name: Release Homebridge DashView 1.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-1.2.0.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'jhdyck/homebridge-dashview' && github.event.before == '6e6cfcad3bf8c905f5fcb773db29c9e3ae30fa2d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify and publish the Mac archive with the release
+        env:
+          GH_REPO: jhdyck/homebridge-dashview
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: 6e6cfcad3bf8c905f5fcb773db29c9e3ae30fa2d
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=DashView-Sync-1.2.0-Mac.zip
+          gh api "repos/$GH_REPO/git/blobs/918fc2c9a095e5e1d89368d2dc31c73458b14c21" --jq .content | base64 --decode > "$archive"
+          echo 'e08dc434c007ef054a9aeee30f7afdacf0390494eebf41674826393c5a3d2d5d  DashView-Sync-1.2.0-Mac.zip' > "$archive.sha256"
+          sha256sum --check "$archive.sha256"
+          unzip -tq "$archive"
+          cat > notes.md <<'NOTES'
+          DashView brings weather, your agenda, reminders and Now Playing to the Home Camera face on HomeView through a single silent Apple Home camera.
+
+          ## Set up the dashboard
+
+          Install **homebridge-dashview** in Homebridge 2 and open **DashView → Plugin Config**. Choose your city and temperature unit. The agenda marks every active event **Now**, including all-day events and overlapping appointments.
+
+          [Installation and pairing guide](https://github.com/jhdyck/homebridge-dashview/blob/v1.2.0/README.md) · [Plugin on npm](https://www.npmjs.com/package/homebridge-dashview)
+
+          ## DashView Sync for Mac
+
+          Download **DashView-Sync-1.2.0-Mac.zip** below to share selected calendars and reminders. Requires Apple silicon and macOS 14 or later. You can enable **Open at Login** in Connection and uninstall from **Help** in the menu bar.
+
+          The app is ad hoc signed and has not been notarized by Apple. See the [first-launch instructions](https://github.com/jhdyck/homebridge-dashview/blob/v1.2.0/README.md#calendar--reminders) before opening it. A SHA-256 checksum is attached.
+          NOTES
+          gh release create v1.2.0 --target "$SOURCE" --latest --title "Homebridge DashView 1.2.0" --notes-file notes.md "$archive" "$archive.sha256"
