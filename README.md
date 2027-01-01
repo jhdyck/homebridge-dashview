@@ -1,5 +1,10 @@
 # Homebridge DashView
 
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-dashview.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
+[![npm version](https://img.shields.io/npm/v/homebridge-dashview.svg?style=flat-square)](https://www.npmjs.com/package/homebridge-dashview)
+[![Total npm downloads](https://img.shields.io/npm/dt/homebridge-dashview.svg)](https://www.npmjs.com/package/homebridge-dashview)
+[![License](https://img.shields.io/npm/l/homebridge-dashview.svg?style=flat-square)](https://github.com/jhdyck/homebridge-dashview/blob/main/LICENSE)
+
 DashView turns one Apple Home camera tile into a live dashboard for HomeView. See the forecast, your agenda, a shared shopping list and what’s playing. The camera is silent and needs no camera hardware or separate video plugin.
 
 <img src="https://raw.githubusercontent.com/jhdyck/homebridge-dashview/main/docs/dashboard.jpg" alt="DashView with weather, an agenda, groceries and Now Playing on a silver background" width="480">

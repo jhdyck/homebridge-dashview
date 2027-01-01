@@ -12,7 +12,7 @@ To check the Mac sync logic and its interoperability with the plugin, run these 
 
 ```sh
 mkdir -p .local
-swiftc -parse-as-library -target arm64-apple-macos14.0 mac/AppFiles.swift mac/SyncCore.swift test/SyncCoreTest.swift -o .local/sync-core-test
+swiftc -parse-as-library -target arm64-apple-macos14.0 mac/AppFiles.swift mac/SyncCore.swift mac/Updates.swift test/SyncCoreTest.swift -o .local/sync-core-test
 DASHVIEW_TEST_SWIFT=1 npm test
 ```
 

@@ -1,7 +1,7 @@
 {
   "name": "homebridge-dashview",
   "displayName": "Homebridge DashView",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A HomeView dashboard camera for Apple Home with weather, calendar, reminders and Now Playing.",
   "type": "module",
   "main": "dist/index.js",
@@ -19,6 +19,10 @@
   },
   "author": "DashView contributors",
   "license": "MIT",
+  "funding": {
+    "type": "paypal",
+    "url": "https://paypal.me/justindyck"
+  },
   "homepage": "https://github.com/jhdyck/homebridge-dashview",
   "bugs": {
     "url": "https://github.com/jhdyck/homebridge-dashview/issues"

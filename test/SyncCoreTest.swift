@@ -35,7 +35,34 @@ struct CoreTest {
         precondition(manager.fileExists(atPath: protectedFile.path))
     }
 
+    static func checkUpdates() throws {
+        func release(_ version: String, draft: Bool = false, preview: Bool = false,
+                     host: String = "github.com", state: String = "uploaded") -> [String: Any] {
+            let file = "DashView-Sync-\(version)-Mac.zip"
+            let url = "https://\(host)/jhdyck/homebridge-dashview/releases/download/v3.0.0/\(file)"
+            return ["draft": draft, "prerelease": preview, "tag_name": "v3.0.0",
+                    "assets": [["name": file, "state": state, "browser_download_url": url]]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            release("2.0.0", draft: true), release("2.0.0", preview: true),
+            release("2.0.0-beta.1"), release("2.0.0", host: "example.com"),
+            release("2.0.0", state: "starter"), release("1.10.0"), release("1.9.0")
+        ])
+        let update = try MacUpdate.available(in: data, current: "1.9.9")
+        precondition(update?.version == "1.10.0")
+        precondition(update?.download.lastPathComponent == "DashView-Sync-1.10.0-Mac.zip")
+        for current in ["1.10.0", "1.10.1", "3.0.0"] {
+            let result = try MacUpdate.available(in: data, current: current)
+            precondition(result == nil)
+        }
+        do {
+            _ = try MacUpdate.available(in: Data("[]".utf8), current: "1.0.0")
+            preconditionFailure("No Mac downloads incorrectly reported as up to date")
+        } catch is Problem { }
+    }
+
     static func main() async throws {
+        try checkUpdates()
         try checkCleanup()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Paris")!

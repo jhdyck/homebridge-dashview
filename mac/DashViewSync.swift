@@ -379,19 +379,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let sync = Sync()
     private var item: NSStatusItem?
     private var preferences: NSWindow?
+    private var updateTimer: Timer?
+    private var updateTask: Task<Void, Never>?
+    private var availableUpdate: MacUpdate?
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String
+    private var automaticChecks: Bool {
+        UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool ?? true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let glyph = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            NSColor.black.setFill()
-            for (index, height) in [8,14,16,8].enumerated() {
-                let rect = NSRect(x: CGFloat(index)*4.5+1, y: (18-CGFloat(height))/2 + [0,1,-1,0][index],
-                                  width: 2.6, height: CGFloat(height))
-                NSBezierPath(roundedRect: rect, xRadius: 1.3, yRadius: 1.3).fill()
-            }
-            return true
-        }
-        glyph.isTemplate = true
+        let glyph = Bundle.main.url(forResource: "DashViewTemplate", withExtension: "svg")
+            .flatMap { NSImage(contentsOf: $0) } ?? NSImage(systemSymbolName: "rectangle.split.2x1.fill", accessibilityDescription: nil)
+        glyph?.isTemplate = true
         statusItem.button?.image = glyph
         statusItem.button?.toolTip = "DashView Sync"
         statusItem.button?.setAccessibilityLabel("DashView Sync")
@@ -401,6 +401,69 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         statusItem.menu = menu
         item = statusItem
         if !sync.paired { showSettings() }
+        scheduleChecks()
+    }
+
+    private func scheduleChecks() {
+        updateTimer?.invalidate()
+        guard automaticChecks else { return }
+        checkForUpdates(manual: false)
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkForUpdates(manual: false) }
+        }
+        updateTimer?.tolerance = 900
+    }
+
+    @objc private func toggleChecks() {
+        UserDefaults.standard.set(!automaticChecks, forKey: "automaticUpdateChecks")
+        scheduleChecks()
+    }
+
+    @objc private func checkNow() { checkForUpdates(manual: true) }
+
+    private func checkForUpdates(manual: Bool) {
+        guard updateTask == nil else { return }
+        updateTask = Task {
+            defer { updateTask = nil }
+            let alert = NSAlert()
+            do {
+                let update = try await MacUpdate.check(current: version)
+                guard !Task.isCancelled, manual || automaticChecks else { return }
+                availableUpdate = update
+                if let update {
+                    let defaults = UserDefaults.standard
+                    guard manual || defaults.string(forKey: "lastUpdatePrompt") != update.version else { return }
+                    defaults.set(update.version, forKey: "lastUpdatePrompt")
+                    offerDownload(update)
+                    return
+                }
+                guard manual else { return }
+                alert.messageText = "DashView Sync is up to date"
+                alert.informativeText = "You’re running version \(version)."
+            } catch {
+                guard manual, !Task.isCancelled else { return }
+                alert.messageText = "Couldn’t check for updates"
+                alert.informativeText = error.localizedDescription
+            }
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    private func offerDownload(_ update: MacUpdate) {
+        let alert = NSAlert()
+        alert.messageText = "DashView Sync \(update.version) is available"
+        alert.informativeText = "You’re running version \(version). Download the update from GitHub, quit DashView Sync, then replace the app in Applications and reopen it."
+        alert.addButton(withTitle: "Download from GitHub")
+        alert.addButton(withTitle: "Later").keyEquivalent = "\u{1b}"
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(update.download)
+        }
+    }
+
+    @objc private func showUpdate() {
+        if let availableUpdate { offerDownload(availableUpdate) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -423,10 +486,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         add("Sync Now", "arrow.triangle.2.circlepath", #selector(syncNow), key: "r", enabled: sync.paired && !sync.busy)
         add("Settings…", "gearshape", #selector(showSettings), key: ",")
         menu.addItem(.separator())
+        if let availableUpdate {
+            add("Download DashView Sync \(availableUpdate.version)…", "arrow.down.circle", #selector(showUpdate))
+        }
+        add(updateTask == nil ? "Check for Updates…" : "Checking for Updates…", "arrow.clockwise",
+            #selector(checkNow), enabled: updateTask == nil)
         let help = menu.addItem(withTitle: "Help", action: nil, keyEquivalent: "")
         help.image = NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: nil)
         let submenu = NSMenu(title: "Help")
         submenu.autoenablesItems = false
+        let automatic = submenu.addItem(withTitle: "Automatically Check for Updates", action: #selector(toggleChecks), keyEquivalent: "")
+        automatic.target = self
+        automatic.state = automaticChecks ? .on : .off
+        submenu.addItem(.separator())
         let remove = submenu.addItem(withTitle: "Uninstall DashView Sync…", action: #selector(uninstall), keyEquivalent: "")
         remove.target = self
         remove.isEnabled = !sync.busy
@@ -443,6 +515,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        updateTask?.cancel()
+        updateTimer?.invalidate()
         Task {
             do {
                 preferences?.orderOut(nil)
@@ -458,6 +532,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 notice.messageText = "Uninstall could not finish"
                 notice.informativeText = error.localizedDescription + " Some settings may already have been removed. Resolve the issue and try again."
                 notice.runModal()
+                scheduleChecks()
                 showSettings()
             }
         }

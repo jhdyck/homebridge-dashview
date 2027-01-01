@@ -1,23 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <linearGradient id="metal" x1="0" y1="0" x2=".38" y2="1">
-      <stop stop-color="#fff"/><stop offset=".46" stop-color="#ddd"/><stop offset=".84" stop-color="#bbb"/><stop offset="1" stop-color="#ccc"/>
-    </linearGradient>
-    <linearGradient id="graphite" x1="0" y1="0" x2=".2" y2="1">
-      <stop stop-color="#494949"/><stop offset="1" stop-color="#121212"/>
-    </linearGradient>
-    <linearGradient id="enamel" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#d63241"/><stop offset=".7" stop-color="#ae1224"/><stop offset="1" stop-color="#840c19"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="508" height="508" rx="116" fill="url(#metal)" stroke="#a5a5a5" stroke-width="3"/>
-  <rect x="6" y="6" width="500" height="500" rx="112" fill="none" stroke="white" stroke-opacity=".72" stroke-width="4"/>
-  <g stroke-linecap="round" fill="none">
-    <path d="M103 310V207 M205 376V122 M307 400V176 M409 312V209" stroke="white" stroke-opacity=".68" stroke-width="68"/>
-    <path d="M103 307V204 M205 373V119 M307 397V173 M409 309V206" stroke="#111" stroke-opacity=".22" stroke-width="69"/>
-  </g>
-  <rect x="70" y="174" width="66" height="164" rx="33" fill="url(#graphite)"/>
-  <rect x="172" y="88" width="66" height="316" rx="33" fill="url(#enamel)"/>
-  <rect x="274" y="142" width="66" height="286" rx="33" fill="url(#graphite)"/>
-  <rect x="376" y="175" width="66" height="164" rx="33" fill="url(#graphite)"/>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+<title>DashView</title>
+<defs>
+<g id="silhouette">
+<rect x="17" y="16" width="24" height="68" rx="5"/>
+<path d="M46 20Q46 16 50 16H52C68 16 81 26 85 42Q86 47.5 81 47.5H50Q46 47.5 46 43.5Z"/>
+<path d="M46 80Q46 84 50 84H52C68 84 81 74 85 58Q86 52.5 81 52.5H50Q46 52.5 46 56.5Z"/>
+</g>
+<linearGradient id="graphite" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#292B30" stop-opacity="1"/><stop offset="1" stop-color="#0D0E11" stop-opacity="1"/></linearGradient>
+<radialGradient id="light" cx="32" cy="22" r="68" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#52565E" stop-opacity="0.47"/><stop offset="1" stop-color="#52565E" stop-opacity="0"/></radialGradient>
+<radialGradient id="glow" cx="61" cy="39" r="26" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F53A25" stop-opacity="0.23"/><stop offset="1" stop-color="#DB302D" stop-opacity="0"/></radialGradient>
+<linearGradient id="opal" x1="0.18" y1="0" x2="0.64" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.96"/><stop offset="0.27" stop-color="#F5F6FA" stop-opacity="0.9"/><stop offset="0.75" stop-color="#E2E6EF" stop-opacity="0.86"/><stop offset="1" stop-color="#D2D8E2" stop-opacity="0.84"/></linearGradient>
+<linearGradient id="ruby" x1="0.2" y1="0" x2="0.55" y2="1"><stop offset="0" stop-color="#FF5946" stop-opacity="0.99"/><stop offset="0.38" stop-color="#F3362A" stop-opacity="0.97"/><stop offset="0.84" stop-color="#D91A19" stop-opacity="0.94"/><stop offset="1" stop-color="#C41416" stop-opacity="0.94"/></linearGradient>
+<linearGradient id="fresnel" x1="0.26" y1="0" x2="0.58" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.8"/><stop offset="0.25" stop-color="#FFFFFF" stop-opacity="0.07"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="0.82" stop-color="#FFFFFF" stop-opacity="0.08"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0.37"/></linearGradient>
+<linearGradient id="rim" x1="0.25" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="1"/><stop offset="0.3" stop-color="#FFFFFF" stop-opacity="0.26"/><stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0.09"/><stop offset="1" stop-color="#F3F7FF" stop-opacity="0.73"/></linearGradient>
+<linearGradient id="tint" x1="0.25" y1="0" x2="0.63" y2="1"><stop offset="0" stop-color="#FFDDD3" stop-opacity="0.82"/><stop offset="0.4" stop-color="#FF9085" stop-opacity="0.33"/><stop offset="0.75" stop-color="#FB392B" stop-opacity="0.18"/><stop offset="1" stop-color="#FF9780" stop-opacity="0.8"/></linearGradient>
+<radialGradient id="reflection" cx="51" cy="42" r="22" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF6A55" stop-opacity="0.26"/><stop offset="0.7" stop-color="#FF8A7A" stop-opacity="0.055"/><stop offset="1" stop-color="#FF8A7A" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="100" height="100" fill="url(#graphite)"/>
+<rect width="100" height="100" fill="url(#light)"/>
+<rect width="100" height="100" fill="url(#glow)"/>
+<g stroke="#020306" fill="none">
+<use xlink:href="#silhouette" y="1.25" stroke-width="0.193" opacity="0.02433"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="0.579" opacity="0.02405"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="0.964" opacity="0.02351"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="1.350" opacity="0.02271"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="1.736" opacity="0.02169"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="2.121" opacity="0.02048"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="2.507" opacity="0.01912"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="2.893" opacity="0.01764"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="3.279" opacity="0.01609"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="3.664" opacity="0.01451"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="4.050" opacity="0.01294"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="4.436" opacity="0.01140"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="4.821" opacity="0.00994"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="5.207" opacity="0.00856"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="5.593" opacity="0.00729"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="5.979" opacity="0.00614"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="6.364" opacity="0.00511"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="6.750" opacity="0.00420"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="7.136" opacity="0.00342"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="7.521" opacity="0.00275"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="7.907" opacity="0.00218"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="8.293" opacity="0.00172"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="8.679" opacity="0.00133"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="9.064" opacity="0.00102"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="9.450" opacity="0.00078"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="9.836" opacity="0.00058"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="10.221" opacity="0.00043"/>
+<use xlink:href="#silhouette" y="1.25" stroke-width="10.607" opacity="0.00032"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="0.120" opacity="0.03859"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="0.360" opacity="0.03626"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="0.600" opacity="0.03200"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="0.840" opacity="0.02653"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="1.080" opacity="0.02066"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="1.320" opacity="0.01511"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="1.560" opacity="0.01039"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="1.800" opacity="0.00671"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="2.040" opacity="0.00407"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="2.280" opacity="0.00232"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="2.520" opacity="0.00124"/>
+<use xlink:href="#silhouette" y="0.35" stroke-width="2.760" opacity="0.00062"/>
+</g>
+<rect x="17" y="16" width="24" height="68" rx="5" fill="url(#opal)" stroke="none" stroke-width="0" opacity="1"/>
+<path d="M46 20Q46 16 50 16H52C68 16 81 26 85 42Q86 47.5 81 47.5H50Q46 47.5 46 43.5Z" fill="url(#ruby)" stroke="none" stroke-width="0" opacity="1"/>
+<path d="M46 80Q46 84 50 84H52C68 84 81 74 85 58Q86 52.5 81 52.5H50Q46 52.5 46 56.5Z" fill="url(#opal)" stroke="none" stroke-width="0" opacity="1"/>
+<rect x="17" y="16" width="24" height="68" rx="5" fill="url(#reflection)" stroke="none" stroke-width="0" opacity="1"/>
+<path d="M46 20Q46 16 50 16H52C68 16 81 26 85 42Q86 47.5 81 47.5H50Q46 47.5 46 43.5Z" fill="none" stroke="none" stroke-width="0" opacity="1"/>
+<path d="M46 80Q46 84 50 84H52C68 84 81 74 85 58Q86 52.5 81 52.5H50Q46 52.5 46 56.5Z" fill="url(#reflection)" stroke="none" stroke-width="0" opacity="1"/>
+<rect x="17" y="16" width="24" height="68" rx="5" fill="none" stroke="url(#fresnel)" stroke-width="1.3" opacity="0.16"/>
+<path d="M46 20Q46 16 50 16H52C68 16 81 26 85 42Q86 47.5 81 47.5H50Q46 47.5 46 43.5Z" fill="none" stroke="url(#fresnel)" stroke-width="1.3" opacity="0.16"/>
+<path d="M46 80Q46 84 50 84H52C68 84 81 74 85 58Q86 52.5 81 52.5H50Q46 52.5 46 56.5Z" fill="none" stroke="url(#fresnel)" stroke-width="1.3" opacity="0.16"/>
+<rect x="17" y="16" width="24" height="68" rx="5" fill="none" stroke="url(#rim)" stroke-width="0.44" opacity="0.92"/>
+<path d="M46 20Q46 16 50 16H52C68 16 81 26 85 42Q86 47.5 81 47.5H50Q46 47.5 46 43.5Z" fill="none" stroke="url(#tint)" stroke-width="0.44" opacity="0.92"/>
+<path d="M46 80Q46 84 50 84H52C68 84 81 74 85 58Q86 52.5 81 52.5H50Q46 52.5 46 56.5Z" fill="none" stroke="url(#rim)" stroke-width="0.44" opacity="0.92"/>
 </svg>

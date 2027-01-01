@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 bundle="$work/DashView Sync.app"
 mkdir -p .local/swift outputs "$bundle/Contents/MacOS"
 mkdir -p "$work/DashView.iconset" "$bundle/Contents/Resources"
-swift -module-cache-path "$PWD/.local/swift" scripts/icon.swift "$work/DashView.iconset"
+swift -module-cache-path "$PWD/.local/swift" scripts/icon.swift "$work/DashView.iconset" "$bundle/Contents/Resources"
 iconutil -c icns "$work/DashView.iconset" -o "$bundle/Contents/Resources/DashView.icns"
 cp mac/Info.plist "$bundle/Contents/"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' mac/Info.plist)
